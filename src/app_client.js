@@ -3748,71 +3748,6 @@ async function pgHome(app) {
     .sort((a, b) => fxRealTs(b) - fxRealTs(a) || String((b.date || '') + (b.time || '')).localeCompare(String((a.date || '') + (a.time || ''))))
     .slice(0, 3);
 
-  const pickMotCandidate = (pool) => {
-    const motPool = pool.filter(f => f && f.isMatchOfTheTour);
-    if (!motPool.length) return null;
-    const liveMot = motPool.find(f => f.status === 'live');
-    if (liveMot) return liveMot;
-    const upcomingMot = motPool.filter(f => isUpcomingStatus(f)).sort(sortUpcoming);
-    if (upcomingMot.length) {
-      const futureUpcoming = upcomingMot.find(f => fxRealTs(f) >= nowMs - upcomingGraceMs);
-      if (futureUpcoming) return futureUpcoming;
-    }
-    const doneMot = motPool.filter(f => f.status === 'done').sort((a, b) => fxRealTs(b) - fxRealTs(a));
-    if (doneMot.length) return doneMot[0];
-    return upcomingMot[0] || motPool[0];
-  };
-  const motFx = pickMotCandidate(leagueFx) || pickMotCandidate(allFx.filter(f => f.comp === 'rpl')) || pickMotCandidate(allFx);
-  const posMap = new Map(tb.map(r => [r.id, r]));
-  const motSpotlightHtml = (() => {
-    if (!motFx) return '';
-    const motTi = formatMatchTime(motFx);
-    const motHomeLogo = motFx.homeLogo || teamLogo(motFx.home);
-    const motAwayLogo = motFx.awayLogo || teamLogo(motFx.away);
-    const motHPos = motFx.comp === resolvedTableComp ? posMap.get(motFx.home) : null;
-    const motAPos = motFx.comp === resolvedTableComp ? posMap.get(motFx.away) : null;
-    const motScoreTxt = (motFx.status === 'done' || motFx.status === 'live') ? `${motFx.hg ?? 0} : ${motFx.ag ?? 0}` : (motTi.timeStr || '19:30');
-    const motStatusTxt = motFx.status === 'live'
-      ? 'Идёт прямой эфир'
-      : motFx.status === 'done'
-        ? `Финальный счёт${motFx.pen ? ` · пен. ${motFx.pen.hg}:${motFx.pen.ag}` : ''}`
-        : `${motTi.dateStr}${motTi.timeStr ? ' · ' + motTi.timeStr : ''}`;
-    const motCap = Number(motFx.stadiumCapacity || 0);
-    return `<section class="mot-spotlight" aria-label="Матч тура">
-      <div class="mot-head">
-        <div class="mot-kicker"><span>⭐</span><span>Матч тура</span>${motFx.matchOfTheTourReason ? `<span style="color:#ffffff;font-weight:600;text-transform:none;letter-spacing:0">· ${e(motFx.matchOfTheTourReason)}</span>` : ''}</div>
-        <div class="mot-meta-line">${e(compName(motFx.comp))}${motFx.label ? ` · ${e(motFx.label)}` : ''}</div>
-      </div>
-      <div class="mot-teams">
-        <div class="mot-team r">
-          <div class="mot-team-info">
-            <div class="mot-team-name">${e(motFx.homeName)}</div>
-            ${motHPos ? `<div class="mot-team-rank">${motHPos.pos}-е место · ${motHPos.pts} очк.</div>` : ''}
-          </div>
-          ${motHomeLogo ? `<img class="t-logo lg" src="${motHomeLogo}" alt="${e(motFx.homeName)}" loading="lazy"/>` : ''}
-        </div>
-        <div class="mot-center">
-          <div class="mot-score">${e(motScoreTxt)}</div>
-          <div class="mot-time-sub">${e(motStatusTxt)}</div>
-        </div>
-        <div class="mot-team">
-          ${motAwayLogo ? `<img class="t-logo lg" src="${motAwayLogo}" alt="${e(motFx.awayName)}" loading="lazy"/>` : ''}
-          <div class="mot-team-info">
-            <div class="mot-team-name">${e(motFx.awayName)}</div>
-            ${motAPos ? `<div class="mot-team-rank">${motAPos.pos}-е место · ${motAPos.pts} очк.</div>` : ''}
-          </div>
-        </div>
-      </div>
-      <div class="mot-foot">
-        <div class="mot-foot-info">
-          ${motFx.stadium ? `<button type="button" data-open-stadium="${e(motFx.stadiumId || motFx.home)}" title="Открыть паспорт стадиона" style="background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.22);border-radius:6px;padding:3px 9px;color:#fff;cursor:pointer;font-size:12px">🏟 ${e(motFx.stadium)}${motCap > 0 ? ` (${motCap.toLocaleString('ru-RU')} м.)` : ''}</button>` : ''}
-          ${motFx.commentator?.label ? `<span>🎙️ ${e(motFx.commentator.label)}</span>` : ''}
-        </div>
-        <a href="#/match/${e(motFx.fixtureId || motFx.id)}" class="mot-cta">Открыть трансляцию →</a>
-      </div>
-    </section>`;
-  })();
-
   const tableTitle = resolvedTableComp === 'fnl'
     ? 'Таблица ФНЛ (Первая лига)'
     : resolvedTableComp === 'rpl'
@@ -3823,7 +3758,6 @@ async function pgHome(app) {
   app.innerHTML = `<h1>Сезон ${e(S.st?.season || '2026/27')}</h1>
 
   ${live.length ? `<div class="panel"><h3><span class="live-dot"></span>Сейчас идут</h3>${live.map(f => fxRow(f, true)).join('')}</div>` : ''}
-  ${motSpotlightHtml}
   <div class="grid g2">
     <div>
       ${myTeamId ? `<div class="panel"><h3>Ближайшие матчи команды${myTeam?.name ? ` <span class="tag" style="margin-left:6px;font-weight:600;vertical-align:middle">${e(myTeam.name)}</span>` : ''}</h3>${teamNext.length ? teamNext.map(f => fxRow(f, true)).join('') : '<div class="empty">У команды пока нет ближайших матчей.</div>'}</div>` : ''}
