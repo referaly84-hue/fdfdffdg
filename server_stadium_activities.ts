@@ -375,16 +375,74 @@ export const COMMUNITY_ACTIVITY_CATALOG: CommunityActivityCatalogItem[] = [
   },
 ];
 
+export type CommunityMediaMode = "quiet" | "moderate" | "pr_cameras";
+export type CommunityEffortLevel = "deep" | "brief" | "proxy";
+export type CommunitySincerityTier = "heartfelt" | "ordinary" | "formal" | "showoff";
+export type CommunityTrend = "rising" | "steady" | "decaying" | "falling";
+
 export interface CommunityActivityParticipant {
   id: string;
   name: string;
   pos?: string;
 }
 
-export interface CommunityActivityRecord {
+export interface CommunityCityRequestRecord {
+  id: string;
+  categoryId: CommunityCategoryId;
+  title: string;
+  requester: string;
+  venueName: string;
+  story: string;
+  urgencyLabel: string;
+  prefersQuiet: boolean;
+  isPrTrap: boolean;
+  recommendedAidRub: number;
+  completed: boolean;
+}
+
+export interface CommunityPromiseRecord {
+  id: string;
+  teamId: string;
+  venueName: string;
+  categoryId: CommunityCategoryId;
+  categoryTitle: string;
+  title: string;
+  createdDate: string;
+  dueDate: string;
+  status: "active" | "fulfilled" | "broken";
+  fulfilledActivityId?: string;
+  fulfilledDate?: string;
+  penaltyPoints: number;
+  createdAt: string;
+}
+
+export interface CommunityDilemmaOptionEval {
+  sincerityDelta: number;
+  createPromiseText?: string | null;
+  promiseDays?: number;
+  proxyFix?: boolean;
+  mediaOverride?: CommunityMediaMode;
+  effortOverride?: CommunityEffortLevel;
+  prCashIn?: boolean;
+}
+
+export interface CommunityDilemmaOptionRecord {
+  id: string;
+  label: string;
+  subtext: string;
+  extraAidRub?: number;
+  promiseText?: string | null;
+  _eval: CommunityDilemmaOptionEval;
+}
+
+export interface CommunityPendingVisitRecord {
   id: string;
   teamId: string;
   season: string;
+  requestId?: string | null;
+  promiseIdToFulfill?: string | null;
+  isPrTrap?: boolean;
+  prefersQuiet?: boolean;
   categoryId: CommunityCategoryId;
   categoryTitle: string;
   icon: string;
@@ -400,6 +458,45 @@ export interface CommunityActivityRecord {
   participants: CommunityActivityParticipant[];
   includeCoach: boolean;
   coachName: string;
+  mediaMode: CommunityMediaMode;
+  effortLevel: CommunityEffortLevel;
+  aidRub: number;
+  aidEur: number;
+  dilemmaKind: string;
+  sceneTitle: string;
+  sceneText: string;
+  options: CommunityDilemmaOptionRecord[];
+  createdAt: string;
+}
+
+export interface CommunityActivityRecord {
+  id: string;
+  teamId: string;
+  season: string;
+  requestId?: string | null;
+  promiseIdFulfilled?: string | null;
+  promiseIdCreated?: string | null;
+  categoryId: CommunityCategoryId;
+  categoryTitle: string;
+  icon: string;
+  activityDate: string;
+  weekdayIndex: number;
+  weekdayLabel: string;
+  weekdayShort: string;
+  dayKind: "ordinary_weekday" | "weekend_off" | "matchday";
+  dayKindLabel: string;
+  dayMultiplier: number;
+  venueName: string;
+  description: string;
+  participants: CommunityActivityParticipant[];
+  includeCoach: boolean;
+  coachName: string;
+  mediaMode?: CommunityMediaMode;
+  effortLevel?: CommunityEffortLevel;
+  sincerityScore?: number;
+  sincerityTier?: CommunitySincerityTier;
+  sinceritySummary?: string;
+  dilemmaChoiceLabel?: string;
   aidRub: number;
   aidEur: number;
   deltaPoints: number;
@@ -410,8 +507,11 @@ export interface CommunityActivityRecord {
 
 export interface ClubFanRatingRecord {
   teamId: string;
-  fanPoints: number; // dynamic off-field Peoples Rating 10..100 (starts at 35)
+  fanPoints: number; // dynamic off-field Peoples Rating 10..100 (starts at 35, decays on inactivity/show-off/broken promises)
   totalActions: number;
+  sincereActions: number;
+  showoffActions: number;
+  avgSincerity: number;
   weekdayActions: number;
   weekendOffActions: number;
   matchdayPrActions: number;
@@ -422,6 +522,15 @@ export interface ClubFanRatingRecord {
   playersParticipatedTotal: number;
   coachParticipatedCount: number;
   totalAidRub: number;
+  daysSinceLastAction: number;
+  decayPoints: number;
+  brokenPromisesPenalty: number;
+  brokenPromisesCount: number;
+  activePromisesCount: number;
+  fulfilledPromisesCount: number;
+  trend: CommunityTrend;
+  trendLabel: string;
+  decayNote: string;
   recentLogs: Array<{
     at: string;
     activityDate?: string;
@@ -432,6 +541,9 @@ export interface ClubFanRatingRecord {
     categoryId?: string;
     venueName?: string;
     reactionText?: string;
+    sincerityScore?: number;
+    sincerityTier?: CommunitySincerityTier;
+    sinceritySummary?: string;
     participantsCount?: number;
   }>;
   updatedAt: string;
@@ -497,6 +609,12 @@ export function ensureStadiumActivitiesDb(db: any): void {
   }
   if (!Array.isArray(db.communityActivities)) {
     db.communityActivities = [];
+  }
+  if (!Array.isArray(db.communityPromises)) {
+    db.communityPromises = [];
+  }
+  if (!db.communityPendingVisits || typeof db.communityPendingVisits !== "object" || Array.isArray(db.communityPendingVisits)) {
+    db.communityPendingVisits = {};
   }
   if (!Array.isArray(db.budgetHistory)) db.budgetHistory = [];
   if (!Array.isArray(db.clubNotifications)) db.clubNotifications = [];
@@ -671,17 +789,49 @@ const BASE_COMMUNITY_START = 35;
 const WEEKDAY_NAMES_RU = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
 const WEEKDAY_SHORT_RU = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
 
-function addDaysIso(iso: string, days: number): string {
-  const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
-  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + days));
-  return dt.toISOString().slice(0, 10);
+function diffDaysIso(laterIso: string, earlierIso: string): number {
+  const m1 = String(laterIso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const m2 = String(earlierIso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m1 || !m2) return 0;
+  const t1 = Date.UTC(Number(m1[1]), Number(m1[2]) - 1, Number(m1[3]));
+  const t2 = Date.UTC(Number(m2[1]), Number(m2[2]) - 1, Number(m2[3]));
+  return Math.round((t1 - t2) / 86400000);
+}
+
+function getEffectiveCommunityDate(ctx: StadiumActivitiesServerContext): string {
+  const iso = ctx.getCurrentGameDate ? ctx.getCurrentGameDate() : new Date().toISOString().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(iso || "")) ? String(iso) : new Date().toISOString().slice(0, 10);
+}
+
+function getSeasonBaselineDateForClub(ctx: StadiumActivitiesServerContext, teamId: string, currentGameDate: string): string {
+  const db = ctx.getDb();
+  const curSeason = String(ctx.S());
+  const fxList = (db?.fixtures || []).filter(
+    (f: any) =>
+      f &&
+      !f.tech &&
+      !ctx.isIntraSquad(f) &&
+      (!f.season || String(f.season) === curSeason)
+  );
+  const clubDone = fxList
+    .filter((f: any) => (f.home === teamId || f.away === teamId) && (f.status === "done" || f.status === "live"))
+    .map((f: any) => String(f.gameDate || f.date || "").slice(0, 10))
+    .filter((d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  if (clubDone.length > 0) return clubDone[0];
+
+  const allSeasonDates = fxList
+    .map((f: any) => String(f.gameDate || f.date || "").slice(0, 10))
+    .filter((d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  if (allSeasonDates.length > 0) return allSeasonDates[0];
+  return currentGameDate;
 }
 
 export function classifyCommunityDate(ctx: StadiumActivitiesServerContext, teamId: string, rawDate: string) {
   const iso = /^\d{4}-\d{2}-\d{2}$/.test(String(rawDate || "").trim())
     ? String(rawDate).trim()
-    : (ctx.getCurrentGameDate ? ctx.getCurrentGameDate() : new Date().toISOString().slice(0, 10));
+    : getEffectiveCommunityDate(ctx);
   const [yr, mo, dy] = iso.split("-").map(Number);
   const dt = new Date(Date.UTC(yr, mo - 1, dy));
   const weekdayIndex = dt.getUTCDay();
@@ -727,18 +877,62 @@ export function classifyCommunityDate(ctx: StadiumActivitiesServerContext, teamI
   };
 }
 
+function getEffectiveSincerity(a: CommunityActivityRecord): { score: number; tier: CommunitySincerityTier } {
+  const score =
+    typeof a.sincerityScore === "number" && Number.isFinite(a.sincerityScore)
+      ? clamp(Math.round(a.sincerityScore), 0, 100)
+      : a.dayKind === "matchday"
+        ? 42
+        : 74;
+  const tier: CommunitySincerityTier =
+    a.sincerityTier ||
+    (score >= 72 ? "heartfelt" : score >= 45 ? "ordinary" : score >= 25 ? "formal" : "showoff");
+  return { score, tier };
+}
+
 export function ensureClubFanRating(ctx: StadiumActivitiesServerContext, teamId: string): ClubFanRatingRecord {
   const db = ctx.getDb();
   ensureStadiumActivitiesDb(db);
   const existing = db.clubFanRatings[teamId];
+  const currentGameDate = getEffectiveCommunityDate(ctx);
   const acts: CommunityActivityRecord[] = (db.communityActivities || [])
     .filter((a: any) => a && a.teamId === teamId)
-    .sort((a: any, b: any) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+    .sort(
+      (a: any, b: any) =>
+        String(b.activityDate || "").localeCompare(String(a.activityDate || "")) ||
+        String(b.createdAt || "").localeCompare(String(a.createdAt || ""))
+    );
+
+  // Sync overdue active promises -> broken
+  const teamPromises: CommunityPromiseRecord[] = (db.communityPromises || []).filter(
+    (p: any) => p && p.teamId === teamId
+  );
+  let brokenPromisesPenalty = 0;
+  let brokenPromisesCount = 0;
+  let activePromisesCount = 0;
+  let fulfilledPromisesCount = 0;
+  for (const p of teamPromises) {
+    if (p.status === "active" && p.dueDate && currentGameDate > p.dueDate) {
+      p.status = "broken";
+      p.penaltyPoints = p.penaltyPoints || 4.8;
+    }
+    if (p.status === "broken") {
+      brokenPromisesCount += 1;
+      brokenPromisesPenalty += Number(p.penaltyPoints || 4.8);
+    } else if (p.status === "active") {
+      activePromisesCount += 1;
+    } else if (p.status === "fulfilled") {
+      fulfilledPromisesCount += 1;
+    }
+  }
 
   const rec: ClubFanRatingRecord = {
     teamId,
     fanPoints: BASE_COMMUNITY_START,
     totalActions: acts.length,
+    sincereActions: 0,
+    showoffActions: 0,
+    avgSincerity: 0,
     weekdayActions: 0,
     weekendOffActions: 0,
     matchdayPrActions: 0,
@@ -749,45 +943,137 @@ export function ensureClubFanRating(ctx: StadiumActivitiesServerContext, teamId:
     playersParticipatedTotal: 0,
     coachParticipatedCount: 0,
     totalAidRub: 0,
+    daysSinceLastAction: 0,
+    decayPoints: 0,
+    brokenPromisesPenalty: +brokenPromisesPenalty.toFixed(1),
+    brokenPromisesCount,
+    activePromisesCount,
+    fulfilledPromisesCount,
+    trend: "steady",
+    trendLabel: "Без изменений",
+    decayNote: "",
     recentLogs: [],
     updatedAt: existing?.updatedAt || new Date().toISOString(),
   };
 
   const catSet = new Set<string>();
   let earned = 0;
-  for (const a of acts) {
-    earned += Number(a.deltaPoints || 0);
-    if (a.dayKind === "ordinary_weekday") rec.weekdayActions += 1;
-    else if (a.dayKind === "weekend_off") rec.weekendOffActions += 1;
-    else rec.matchdayPrActions += 1;
+  let sinceritySum = 0;
+  let lastSincereDate = "";
 
-    if (a.categoryId === "orphanage_visit" || a.categoryId === "hospital_visit") {
-      rec.orphanageAndHospitalActions += 1;
-    } else if (a.categoryId === "school_lesson" || a.categoryId === "yard_clinic") {
-      rec.schoolAndYardActions += 1;
-    } else {
-      rec.cityAndInclusiveActions += 1;
+  for (const a of acts) {
+    const { score: sinScore, tier: sinTier } = getEffectiveSincerity(a);
+    sinceritySum += sinScore;
+    earned += Number(a.deltaPoints || 0);
+
+    const isGenuine = sinScore >= 45;
+    if (isGenuine) {
+      rec.sincereActions += 1;
+      if (!lastSincereDate || String(a.activityDate || "") > lastSincereDate) {
+        lastSincereDate = String(a.activityDate || "");
+      }
+    } else if (sinTier === "showoff" || sinTier === "formal") {
+      rec.showoffActions += 1;
     }
-    if (a.categoryId) catSet.add(a.categoryId);
-    rec.playersParticipatedTotal += Array.isArray(a.participants) ? a.participants.length : 0;
-    if (a.includeCoach) rec.coachParticipatedCount += 1;
+
+    // Only non-showoff acts contribute to community pillars
+    if (sinScore >= 40) {
+      if (a.dayKind === "ordinary_weekday") rec.weekdayActions += 1;
+      else if (a.dayKind === "weekend_off") rec.weekendOffActions += 1;
+      else rec.matchdayPrActions += 1;
+
+      if (a.categoryId === "orphanage_visit" || a.categoryId === "hospital_visit") {
+        rec.orphanageAndHospitalActions += 1;
+      } else if (a.categoryId === "school_lesson" || a.categoryId === "yard_clinic") {
+        rec.schoolAndYardActions += 1;
+      } else {
+        rec.cityAndInclusiveActions += 1;
+      }
+      if (a.categoryId) catSet.add(a.categoryId);
+      rec.playersParticipatedTotal += Array.isArray(a.participants) ? a.participants.length : 0;
+      if (a.includeCoach) rec.coachParticipatedCount += 1;
+    }
     rec.totalAidRub += Math.max(0, Number(a.aidRub || 0));
   }
 
   rec.uniqueCategories = Array.from(catSet);
-  rec.fanPoints = +clamp(BASE_COMMUNITY_START + earned, 10, 100).toFixed(1);
-  rec.recentLogs = acts.slice(0, 20).map((a) => ({
-    at: a.createdAt,
-    activityDate: a.activityDate,
-    weekdayLabel: a.weekdayLabel,
-    dayKind: a.dayKind,
-    label: `${a.icon} ${a.categoryTitle}${a.venueName ? ` — ${a.venueName}` : ""} (${a.weekdayShort}, ${a.activityDate})`,
-    delta: +Number(a.deltaPoints || 0).toFixed(1),
-    categoryId: a.categoryId,
-    venueName: a.venueName,
-    reactionText: a.reactionText,
-    participantsCount: (a.participants?.length || 0) + (a.includeCoach ? 1 : 0),
-  }));
+  rec.avgSincerity = acts.length > 0 ? Math.round(sinceritySum / acts.length) : 0;
+
+  // Compute inactivity decay strictly from last genuine community work (show-off stunts do NOT reset the clock)
+  let daysSince = 0;
+  if (lastSincereDate) {
+    daysSince = Math.max(0, diffDaysIso(currentGameDate, lastSincereDate));
+  } else {
+    const seasonRef = getSeasonBaselineDateForClub(ctx, teamId, currentGameDate);
+    daysSince = Math.max(0, diffDaysIso(currentGameDate, seasonRef));
+  }
+  rec.daysSinceLastAction = daysSince;
+
+  const graceDays = lastSincereDate ? 6 : 7;
+  const overdueDays = Math.max(0, daysSince - graceDays);
+  const rawDecay =
+    overdueDays <= 0
+      ? 0
+      : lastSincereDate
+        ? overdueDays <= 8
+          ? overdueDays * 0.45
+          : 8 * 0.45 + (overdueDays - 8) * 0.72
+        : overdueDays <= 10
+          ? overdueDays * 0.32
+          : 10 * 0.32 + (overdueDays - 10) * 0.5;
+  rec.decayPoints = +Math.min(45, rawDecay).toFixed(1);
+
+  rec.fanPoints = +clamp(BASE_COMMUNITY_START + earned - rec.decayPoints - brokenPromisesPenalty, 10, 100).toFixed(1);
+
+  const lastAct = acts[0] || null;
+  const lastDelta = lastAct ? Number(lastAct.deltaPoints || 0) : 0;
+  if (rec.decayPoints >= 2.0 && (!lastSincereDate || daysSince >= 10)) {
+    rec.trend = "decaying";
+    rec.trendLabel = `Падает из-за простоя (−${rec.decayPoints.toFixed(1)})`;
+    rec.decayNote =
+      acts.length === 0
+        ? `С начала сезона прошло ${daysSince} дн. без выездов к людям — доверие в городе снижается (−${rec.decayPoints.toFixed(1)} б.).`
+        : `Давно не было искренних акций (${daysSince} дн.) — о делах клуба забывают (−${rec.decayPoints.toFixed(1)} б.).`;
+  } else if (brokenPromisesCount > 0 && (!lastAct || lastDelta <= 0)) {
+    rec.trend = "falling";
+    rec.trendLabel = "Падает (сорвано обещание)";
+    rec.decayNote = `Невыполненные обещания подрывают репутацию в городе (−${brokenPromisesPenalty.toFixed(1)} б.).`;
+  } else if (lastAct && lastDelta < 0) {
+    rec.trend = "falling";
+    rec.trendLabel = "Падает (показуха)";
+    rec.decayNote = "Последний выезд восприняли как пиар и формальность — люди не любят фальши.";
+  } else if (lastAct && lastDelta >= 1.5 && daysSince <= 6) {
+    rec.trend = "rising";
+    rec.trendLabel = "Растёт от живых дел";
+    rec.decayNote = "В городе тепло обсуждают недавний искренний визит команды.";
+  } else if (rec.decayPoints > 0) {
+    rec.trend = "decaying";
+    rec.trendLabel = `Начинает снижаться (−${rec.decayPoints.toFixed(1)})`;
+    rec.decayNote = `Прошло ${daysSince} дн. с прошлой искренней встречи — стоит выбраться к людям в будни.`;
+  } else {
+    rec.trend = "steady";
+    rec.trendLabel = "Ровное доверие";
+    rec.decayNote = daysSince <= 6 ? "Недавний визит ещё свеж в памяти горожан." : "";
+  }
+
+  rec.recentLogs = acts.slice(0, 20).map((a) => {
+    const eff = getEffectiveSincerity(a);
+    return {
+      at: a.createdAt,
+      activityDate: a.activityDate,
+      weekdayLabel: a.weekdayLabel,
+      dayKind: a.dayKind,
+      label: `${a.icon} ${a.categoryTitle}${a.venueName ? ` — ${a.venueName}` : ""} (${a.weekdayShort}, ${a.activityDate})`,
+      delta: +Number(a.deltaPoints || 0).toFixed(1),
+      categoryId: a.categoryId,
+      venueName: a.venueName,
+      reactionText: a.reactionText,
+      sincerityScore: eff.score,
+      sincerityTier: eff.tier,
+      sinceritySummary: a.sinceritySummary || "",
+      participantsCount: (a.participants?.length || 0) + (a.includeCoach ? 1 : 0),
+    };
+  });
   if (acts.length > 0 && acts[0]?.createdAt) {
     rec.updatedAt = acts[0].createdAt;
   }
@@ -1764,6 +2050,12 @@ export function getClubFanRatingSummary(ctx: StadiumActivitiesServerContext, tea
     rank: idx >= 0 ? idx + 1 : null,
     totalClubs: board.length,
     score: row?.score ?? Math.round(rec.fanPoints),
+    trend: rec.trend,
+    trendLabel: rec.trendLabel,
+    decayNote: rec.decayNote,
+    decayPoints: rec.decayPoints,
+    brokenPromisesPenalty: rec.brokenPromisesPenalty,
+    daysSinceLastAction: rec.daysSinceLastAction,
     pillars: row?.pillars || {
       weekdayWork: 0,
       socialCare: 0,
@@ -1772,6 +2064,9 @@ export function getClubFanRatingSummary(ctx: StadiumActivitiesServerContext, tea
     },
     stats: row?.stats || {
       totalActions: rec.totalActions,
+      sincereActions: rec.sincereActions,
+      showoffActions: rec.showoffActions,
+      avgSincerity: rec.avgSincerity,
       weekdayActions: rec.weekdayActions,
       weekendOffActions: rec.weekendOffActions,
       matchdayPrActions: rec.matchdayPrActions,
@@ -1782,6 +2077,11 @@ export function getClubFanRatingSummary(ctx: StadiumActivitiesServerContext, tea
       playersParticipatedTotal: rec.playersParticipatedTotal,
       coachParticipatedCount: rec.coachParticipatedCount,
       totalAidRub: rec.totalAidRub,
+      daysSinceLastAction: rec.daysSinceLastAction,
+      decayPoints: rec.decayPoints,
+      brokenPromisesCount: rec.brokenPromisesCount,
+      activePromisesCount: rec.activePromisesCount,
+      fulfilledPromisesCount: rec.fulfilledPromisesCount,
       lastActivity: null,
     },
     recentLogs: (rec.recentLogs || []).slice(0, 10),
@@ -1799,14 +2099,23 @@ export function getPeoplesRatingLeaderboard(ctx: StadiumActivitiesServerContext)
       const rec = ensureClubFanRating(ctx, t.id);
       const acts: CommunityActivityRecord[] = (db.communityActivities || [])
         .filter((a: any) => a && a.teamId === t.id)
-        .sort((a: any, b: any) => String(b.activityDate || "").localeCompare(String(a.activityDate || "")) || String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+        .sort(
+          (a: any, b: any) =>
+            String(b.activityDate || "").localeCompare(String(a.activityDate || "")) ||
+            String(b.createdAt || "").localeCompare(String(a.createdAt || ""))
+        );
 
-      // 4 pillars computed strictly from off-field community work (0..100 scale)
-      const weekdayWork = Math.min(
+      // 4 pillars computed strictly from genuine off-field community work, modulated by freshness (inactivity fades pillars!)
+      const freshnessFactor =
+        rec.daysSinceLastAction <= 7
+          ? 1.0
+          : clamp(1.0 - (rec.daysSinceLastAction - 7) * 0.025, 0.25, 1.0);
+
+      const rawWeekday = Math.min(
         35,
-        Math.round(rec.weekdayActions * 6.5 + rec.weekendOffActions * 3.5 + rec.matchdayPrActions * 1.0)
+        Math.round(rec.weekdayActions * 6.5 + rec.weekendOffActions * 3.5 + rec.matchdayPrActions * 0.6)
       );
-      const socialCare = Math.min(
+      const rawSocial = Math.min(
         30,
         Math.round(
           rec.uniqueCategories.length * 4.2 +
@@ -1814,23 +2123,35 @@ export function getPeoplesRatingLeaderboard(ctx: StadiumActivitiesServerContext)
             (rec.schoolAndYardActions + rec.cityAndInclusiveActions) * 2.5
         )
       );
-      const playerPresence = Math.min(
+      const rawPlayers = Math.min(
         20,
         Math.round(rec.playersParticipatedTotal * 1.4 + rec.coachParticipatedCount * 3.5)
       );
-      const cityImpact = Math.min(
+      const rawCity = Math.min(
         15,
-        Math.round(Math.min(10, rec.totalActions * 1.8) + Math.min(5, rec.totalAidRub / 80_000))
+        Math.round(Math.min(10, rec.sincereActions * 1.8) + Math.min(5, rec.fulfilledPromisesCount * 2.0 + rec.totalAidRub / 120_000))
       );
 
+      const weekdayWork = Math.round(rawWeekday * freshnessFactor);
+      const socialCare = Math.round(rawSocial * freshnessFactor);
+      const playerPresence = Math.round(rawPlayers * freshnessFactor);
+      const cityImpact = Math.round(rawCity * freshnessFactor);
       const pillarTotal = weekdayWork + socialCare + playerPresence + cityImpact;
+
+      const negNet = acts.reduce((acc, a) => acc + Math.min(0, Number(a.deltaPoints || 0)), 0);
+      const structuralScore = clamp(
+        BASE_COMMUNITY_START + pillarTotal * 0.65 + negNet * 0.55 - rec.decayPoints * 0.65 - rec.brokenPromisesPenalty * 0.75,
+        10,
+        100
+      );
       const combinedScore =
         rec.totalActions === 0
-          ? BASE_COMMUNITY_START
-          : clamp(Math.round(rec.fanPoints * 0.6 + (BASE_COMMUNITY_START + pillarTotal * 0.65) * 0.4), 10, 100);
+          ? clamp(Math.round(rec.fanPoints), 10, 100)
+          : clamp(Math.round(rec.fanPoints * 0.65 + structuralScore * 0.35), 10, 100);
 
       const st = ctx.findStadiumForTeam(t);
       const lastAct = acts[0] || null;
+      const lastEff = lastAct ? getEffectiveSincerity(lastAct) : null;
 
       return {
         teamId: t.id,
@@ -1843,6 +2164,11 @@ export function getPeoplesRatingLeaderboard(ctx: StadiumActivitiesServerContext)
         hasOwner: ctx.isClubOwned(t.id),
         score: combinedScore,
         fanPoints: +Number(rec.fanPoints || BASE_COMMUNITY_START).toFixed(1),
+        trend: rec.trend,
+        trendLabel: rec.trendLabel,
+        decayNote: rec.decayNote,
+        decayPoints: rec.decayPoints,
+        brokenPromisesPenalty: rec.brokenPromisesPenalty,
         pillars: {
           weekdayWork,
           socialCare,
@@ -1851,6 +2177,9 @@ export function getPeoplesRatingLeaderboard(ctx: StadiumActivitiesServerContext)
         },
         stats: {
           totalActions: rec.totalActions,
+          sincereActions: rec.sincereActions,
+          showoffActions: rec.showoffActions,
+          avgSincerity: rec.avgSincerity,
           weekdayActions: rec.weekdayActions,
           weekendOffActions: rec.weekendOffActions,
           matchdayPrActions: rec.matchdayPrActions,
@@ -1861,6 +2190,11 @@ export function getPeoplesRatingLeaderboard(ctx: StadiumActivitiesServerContext)
           playersParticipatedTotal: rec.playersParticipatedTotal,
           coachParticipatedCount: rec.coachParticipatedCount,
           totalAidRub: rec.totalAidRub,
+          daysSinceLastAction: rec.daysSinceLastAction,
+          decayPoints: rec.decayPoints,
+          brokenPromisesCount: rec.brokenPromisesCount,
+          activePromisesCount: rec.activePromisesCount,
+          fulfilledPromisesCount: rec.fulfilledPromisesCount,
           lastActivity: lastAct
             ? {
                 id: lastAct.id,
@@ -1874,6 +2208,8 @@ export function getPeoplesRatingLeaderboard(ctx: StadiumActivitiesServerContext)
                 dayKindLabel: lastAct.dayKindLabel,
                 participantsCount: (lastAct.participants?.length || 0) + (lastAct.includeCoach ? 1 : 0),
                 deltaPoints: lastAct.deltaPoints,
+                sincerityScore: lastEff?.score ?? 70,
+                sincerityTier: lastEff?.tier ?? "ordinary",
                 reactionText: lastAct.reactionText,
               }
             : null,
@@ -1885,8 +2221,8 @@ export function getPeoplesRatingLeaderboard(ctx: StadiumActivitiesServerContext)
   rows.sort(
     (a: any, b: any) =>
       b.score - a.score ||
+      b.stats.sincereActions - a.stats.sincereActions ||
       b.stats.weekdayActions - a.stats.weekdayActions ||
-      b.stats.totalActions - a.stats.totalActions ||
       b.fanPoints - a.fanPoints ||
       a.teamName.localeCompare(b.teamName, "ru")
   );
@@ -2005,20 +2341,690 @@ export function getClubMatchdayHub(ctx: StadiumActivitiesServerContext, teamId: 
   };
 }
 
+function addDaysIso(iso: string, days: number): string {
+  const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+function generateCityRequestsForClub(ctx: StadiumActivitiesServerContext, teamObj: any, baseDate: string): CommunityCityRequestRecord[] {
+  const db = ctx.getDb();
+  const teamId = String(teamObj.id);
+  const city = String(teamObj.city || ctx.findStadiumForTeam(teamObj)?.city || "города").trim();
+  const season = String(ctx.S());
+  const epochDays = Math.floor(Date.UTC(Number(baseDate.slice(0, 4)), Number(baseDate.slice(5, 7)) - 1, Number(baseDate.slice(8, 10))) / 86400000);
+  const periodBucket = Math.floor(epochDays / 10);
+  const completedIds = new Set<string>(
+    (db.communityActivities || [])
+      .filter((a: any) => a && a.teamId === teamId && a.requestId)
+      .map((a: any) => String(a.requestId))
+  );
+
+  const r1 = seededRandFromStr(`creq:${teamId}:${season}:${periodBucket}:1`);
+  const r2 = seededRandFromStr(`creq:${teamId}:${season}:${periodBucket}:2`);
+  const numHome = 2 + Math.floor(r1 * 7);
+  const numSchool = 8 + Math.floor(r2 * 24);
+  const scaleComp = String(teamObj.comp || "rpl").toLowerCase();
+  const scale = getCompScaleFactor(scaleComp, scaleComp);
+
+  const poolQuiet = [
+    {
+      slot: "quiet_care",
+      categoryId: "orphanage_visit" as CommunityCategoryId,
+      title: "Тихий визит к ребятам после уроков",
+      requester: `Воспитатели детского дома №${numHome}`,
+      venueName: `Детский дом №${numHome} (${city})`,
+      story: `Старшие ребята замкнулись и стесняются камер — просят не звать прессу, а просто приехать в обычный будний день поиграть с ними во дворе и посидеть за чаем.`,
+      urgencyLabel: "Просят без камер",
+      prefersQuiet: true,
+      isPrTrap: false,
+      recommendedAidRub: 0,
+    },
+    {
+      slot: "quiet_care",
+      categoryId: "hospital_visit" as CommunityCategoryId,
+      title: "Вечерняя поддержка детского отделения",
+      requester: "Детское ортопедическое отделение",
+      venueName: `Детская больница №${numHome} (${city})`,
+      story: `Юным пациентам тяжело даются долгие недели в палатах. Врачи просят тихо навестить ребят в будни с одним-двумя игроками и без вспышек фотоаппаратов.`,
+      urgencyLabel: "Личное участие",
+      prefersQuiet: true,
+      isPrTrap: false,
+      recommendedAidRub: Math.round((25_000 * scale) / 1000) * 1000,
+    },
+  ];
+
+  const poolHands = [
+    {
+      slot: "hands_on",
+      categoryId: "yard_clinic" as CommunityCategoryId,
+      title: "Районная коробка осталась без тренера",
+      requester: `Совет двора «Северный» (${city})`,
+      venueName: `Дворовая коробка на ул. Спортивной (${city})`,
+      story: `Местный общественный тренер заболел, а ребята из района всё равно собираются по будням в 17:00. Просят игроков лично провести полноценную тренировку и помочь с мячами.`,
+      urgencyLabel: "Нужны руки и время",
+      prefersQuiet: true,
+      isPrTrap: false,
+      recommendedAidRub: 0,
+    },
+    {
+      slot: "hands_on",
+      categoryId: "school_lesson" as CommunityCategoryId,
+      title: `Урок физкультуры в обычной школе №${numSchool}`,
+      requester: `Учитель физкультуры школы №${numSchool}`,
+      venueName: `Средняя школа №${numSchool} (${city})`,
+      story: `Обычный 6 «Б» класс мечтает потренироваться с настоящими футболистами без парадных линеек и громких речей.`,
+      urgencyLabel: "Будний день",
+      prefersQuiet: true,
+      isPrTrap: false,
+      recommendedAidRub: 0,
+    },
+  ];
+
+  const poolCare = [
+    {
+      slot: "inclusive_or_aid",
+      categoryId: "inclusive_sport" as CommunityCategoryId,
+      title: "Занятие с городской адаптивной секцией",
+      requester: `Центр адаптивного спорта (${city})`,
+      venueName: `Спортзал адаптивного центра (${city})`,
+      story: `Команда ребят с особенностями здоровья готовится к городскому турниру и ждёт спарринг-поддержки от игроков основы и тренера.`,
+      urgencyLabel: "Важна регулярность",
+      prefersQuiet: false,
+      isPrTrap: false,
+      recommendedAidRub: Math.round((35_000 * scale) / 1000) * 1000,
+    },
+    {
+      slot: "inclusive_or_aid",
+      categoryId: "charity_aid" as CommunityCategoryId,
+      title: "Помощь семьям и приюту города",
+      requester: `Волонтёрский штаб (${city})`,
+      venueName: `Социальный пункт помощи (${city})`,
+      story: `Волонтёры собирают тёплые вещи и продуктовые наборы. Важно не просто прислать машину, а приехать и помочь разгрузить вместе с жителями.`,
+      urgencyLabel: "Живая помощь",
+      prefersQuiet: true,
+      isPrTrap: false,
+      recommendedAidRub: Math.round((50_000 * scale) / 1000) * 1000,
+    },
+  ];
+
+  const poolTrap = [
+    {
+      slot: "pr_temptation",
+      categoryId: "custom_community" as CommunityCategoryId,
+      title: "Глянцевый фотоколлаж в ТРЦ «Для добра»",
+      requester: `Глянцевый портал и агентство (${city})`,
+      venueName: `Атриум ТРЦ «Центральный» (${city})`,
+      story: `Агентство зовёт игроков на 15 минут постоять у пресс-волла со слоганом и раздать флаеры: обещают «красивый охватывающий ролик без лишних хлопот».`,
+      urgencyLabel: "Соблазн пиара",
+      prefersQuiet: false,
+      isPrTrap: true,
+      recommendedAidRub: 0,
+    },
+  ];
+
+  const picked = [
+    poolQuiet[Math.floor(r1 * poolQuiet.length)],
+    poolHands[Math.floor(r2 * poolHands.length)],
+    poolCare[Math.floor(((r1 + r2) * 0.5) * poolCare.length)],
+    poolTrap[0],
+  ];
+
+  return picked.map((p) => {
+    const id = `req_${season}_${periodBucket}_${p.slot}`;
+    return {
+      id,
+      categoryId: p.categoryId,
+      title: p.title,
+      requester: p.requester,
+      venueName: p.venueName,
+      story: p.story,
+      urgencyLabel: p.urgencyLabel,
+      prefersQuiet: p.prefersQuiet,
+      isPrTrap: p.isPrTrap,
+      recommendedAidRub: p.recommendedAidRub,
+      completed: completedIds.has(id),
+    };
+  });
+}
+
+function sanitizePendingVisitForClient(v: CommunityPendingVisitRecord | null) {
+  if (!v) return null;
+  return {
+    id: v.id,
+    teamId: v.teamId,
+    requestId: v.requestId || null,
+    promiseIdToFulfill: v.promiseIdToFulfill || null,
+    categoryId: v.categoryId,
+    categoryTitle: v.categoryTitle,
+    icon: v.icon,
+    activityDate: v.activityDate,
+    weekdayLabel: v.weekdayLabel,
+    weekdayShort: v.weekdayShort,
+    dayKind: v.dayKind,
+    dayKindLabel: v.dayKindLabel,
+    venueName: v.venueName,
+    description: v.description,
+    participants: v.participants,
+    includeCoach: v.includeCoach,
+    coachName: v.coachName,
+    mediaMode: v.mediaMode,
+    effortLevel: v.effortLevel,
+    aidRub: v.aidRub,
+    aidEur: v.aidEur,
+    sceneTitle: v.sceneTitle,
+    sceneText: v.sceneText,
+    options: v.options.map((o) => ({
+      id: o.id,
+      label: o.label,
+      subtext: o.subtext,
+      extraAidRub: o.extraAidRub || 0,
+      promiseText: o.promiseText || null,
+    })),
+    createdAt: v.createdAt,
+  };
+}
+
+function buildVisitDilemmaScenario(params: {
+  teamObj: any;
+  catItem: CommunityActivityCatalogItem;
+  dateInfo: ReturnType<typeof classifyCommunityDate>;
+  venueName: string;
+  participants: CommunityActivityParticipant[];
+  includeCoach: boolean;
+  mediaMode: CommunityMediaMode;
+  effortLevel: CommunityEffortLevel;
+  aidRub: number;
+  isPrTrap: boolean;
+  prefersQuiet: boolean;
+  fulfillingPromise: CommunityPromiseRecord | null;
+  recentSameVenueCount: number;
+}): {
+  dilemmaKind: string;
+  sceneTitle: string;
+  sceneText: string;
+  options: CommunityDilemmaOptionRecord[];
+} {
+  const { teamObj, catItem, dateInfo, venueName, participants, mediaMode, effortLevel, isPrTrap, prefersQuiet, fulfillingPromise } = params;
+  const leadPlayer = participants[0]?.name || "капитан команды";
+  const clubName = String(teamObj.name || "Клуб");
+  const scale = getCompScaleFactor(teamObj.comp, teamObj.comp);
+  const repairAidRub = Math.max(15_000, Math.round((30_000 * scale) / 5000) * 5000);
+
+  if (fulfillingPromise) {
+    return {
+      dilemmaKind: "promise_return",
+      sceneTitle: `Возвращение по слову: «${venueName}»`,
+      sceneText: `Ребята и сотрудники «${venueName}» сразу узнали вас — они действительно ждали этого дня и держали в голове ваше прошлое обещание. У входа дежурит администратор, предлагая ограничиться быстрым фото для отчёта в вестибюле, но дети уже ждут в зале.`,
+      options: [
+        {
+          id: "keep_word_deep",
+          label: "Отправить всех в зал и честно отработать встречу с ребятами",
+          subtext: "Пройти без суеты к тем, кому обещали, провести полную тренировку и тёплый разговор.",
+          _eval: { sincerityDelta: +18, effortOverride: "deep", mediaOverride: "quiet" },
+        },
+        {
+          id: "keep_word_moderate",
+          label: "Поприветствовать администрацию пару минут и затем пойти к детям",
+          subtext: "Выполнить данное слово, но без лишней душевной глубины — спокойно и по-деловому.",
+          _eval: { sincerityDelta: +6 },
+        },
+        {
+          id: "keep_word_rush",
+          label: "Сфотографироваться в вестибюле для галочки — время поджимает",
+          subtext: "С формальной стороны визит состоялся, но дети увидят игроков лишь издалека.",
+          _eval: { sincerityDelta: -24, effortOverride: "brief", mediaOverride: "pr_cameras", prCashIn: true },
+        },
+      ],
+    };
+  }
+
+  if (isPrTrap) {
+    return {
+      dilemmaKind: "pr_trap",
+      sceneTitle: `Атриум «${venueName}»: камеры и пресс-волл`,
+      sceneText: `На месте всё готово для эффектной картинки: прожекторы, баннер агентства и фотограф. Но подопечных социальных учреждений здесь нет — только прохожие и пара блогеров. За углом при этом находится обычный городской центр помощи семьям, куда просили занести вещи без лишнего шума.`,
+      options: [
+        {
+          id: "ditch_pr_go_people",
+          label: "Свернуть съёмку у ТРЦ и тихо поехать помогать в соседний центр",
+          subtext: "Отказаться от пустых охватов и потратить время на реальных людей без камер.",
+          _eval: { sincerityDelta: +22, mediaOverride: "quiet", effortOverride: "deep" },
+        },
+        {
+          id: "do_both_quietly",
+          label: "Отказаться от баннеров и пообщаться с горожанами вживую",
+          subtext: "Убрать рекламный антураж, спокойно поговорить с болельщиками и детьми.",
+          _eval: { sincerityDelta: +4, mediaOverride: "moderate" },
+        },
+        {
+          id: "stay_glossy_pr",
+          label: "Отснять яркий ролик у пресс-волла за 15 минут и уехать на базу",
+          subtext: "Идеальный контент для отчёта — но горожане сразу поймут цену такой «доброты».",
+          _eval: { sincerityDelta: -28, mediaOverride: "pr_cameras", effortOverride: "brief", prCashIn: true },
+        },
+      ],
+    };
+  }
+
+  if (effortLevel === "proxy" || participants.length === 0) {
+    return {
+      dilemmaKind: "cold_proxy",
+      sceneTitle: `На пороге «${venueName}» ждут живых людей`,
+      sceneText: `Воспитатели и дети выглядывают из окон: в «${venueName}» надеялись увидеть настоящих футболистов ${clubName}, а вместо этого у входа пока стоят коробки или сотрудники без состава. На выезд ещё можно позвать ${leadPlayer} или хотя бы переформатировать встречу.`,
+      options: [
+        {
+          id: "call_players_now",
+          label: "Срочно договориться и привезти игроков на живое общение без камер",
+          subtext: "Поменять планы на ходу: живая встреча ценнее любых коробок у охраны.",
+          _eval: { sincerityDelta: +18, proxyFix: true, mediaOverride: "quiet", effortOverride: "deep" },
+        },
+        {
+          id: "leave_warm_promise",
+          label: "Лично передать помощь, поговорить с директором и твёрдо пообещать приезд состава",
+          subtext: "Сегодня полноценного выезда не вышло, но вы берёте на себя слово вернуться за 14 дней.",
+          promiseText: `Приехать составом с живой тренировкой в «${venueName}»`,
+          _eval: { sincerityDelta: +2, createPromiseText: `Приехать составом в «${venueName}»`, promiseDays: 14 },
+        },
+        {
+          id: "drop_boxes_and_leave",
+          label: "Оставить пакеты у входа, сделать фото для отчёта и сразу уехать",
+          subtext: "Формальность закрыта, но внутри осталось неприятное ощущение откупа.",
+          _eval: { sincerityDelta: -24, prCashIn: true },
+        },
+      ],
+    };
+  }
+
+  if (mediaMode === "pr_cameras" || prefersQuiet) {
+    return {
+      dilemmaKind: "cameras_vs_heart",
+      sceneTitle: `Момент на выезде: съёмочная группа в «${venueName}»`,
+      sceneText: `Как только ${leadPlayer} и команда зашли в «${venueName}», фотограф и пиарщик попросили детей выстроиться в шеренгу под клубным баннером — «чтобы кадр получился солидным для новостей». Ребята заметно зажались и опустили глаза.`,
+      options: [
+        {
+          id: "ban_cameras_play",
+          label: "Вежливо попросить камеры уйти и спокойно остаться играть с ребятами",
+          subtext: "Никаких постановочных фото — только искренний разговор и общее дело.",
+          _eval: { sincerityDelta: +20, mediaOverride: "quiet", effortOverride: "deep" },
+        },
+        {
+          id: "compromise_after",
+          label: "Убрать баннер, но сделать один честный снимок в конце по желанию самих ребят",
+          subtext: "Скромная фиксация без показухи и давления.",
+          _eval: { sincerityDelta: +4, mediaOverride: "moderate" },
+        },
+        {
+          id: "stage_photo_op",
+          label: "Построить всех под баннером, отснять ролик и свернуться через 20 минут",
+          subtext: "Картинка выйдет глянцевой, но дети и персонал сразу почувствуют показуху.",
+          _eval: { sincerityDelta: -26, mediaOverride: "pr_cameras", effortOverride: "brief", prCashIn: true },
+        },
+      ],
+    };
+  }
+
+  if (catItem.id === "yard_clinic" || catItem.id === "school_lesson" || catItem.id === "orphanage_visit") {
+    return {
+      dilemmaKind: "broken_net_or_promise",
+      sceneTitle: `Своя правда на площадке «${venueName}»`,
+      sceneText: `На месте выяснилось, что старые ворота стоят без сетки, а два мяча совсем сдуты. Зато глаза у ребят горят: один парень робко спрашивает у ${leadPlayer}, правда ли звёзды пришли ради них, или «приедут один раз и забудут».`,
+      options: [
+        {
+          id: "heart_and_promise",
+          label: "Сыграть на полную катушку и дать слово вернуться с тренировкой за 14 дней",
+          subtext: "Отдать всего себя сейчас и взять шефство — но обещание придётся сдержать!",
+          promiseText: `Повторный искренний выезд к ребятам в «${venueName}»`,
+          _eval: { sincerityDelta: +16, effortOverride: "deep", createPromiseText: `Вернуться к ребятам в «${venueName}»`, promiseDays: 14 },
+        },
+        {
+          id: "fix_gear_together",
+          label: `Докупить сетку и мячи прямо сейчас (${fmtRub(repairAidRub)}) и натянуть вместе с детьми`,
+          subtext: "Живая бытовая помощь своими руками без лишних слов и пафоса.",
+          extraAidRub: repairAidRub,
+          _eval: { sincerityDelta: +18, effortOverride: "deep" },
+        },
+        {
+          id: "honest_today_only",
+          label: "Честно провести полную встречу сегодня, не раздавая пустых обещаний",
+          subtext: "Надёжный, человеческий выезд по совести без долга на будущее.",
+          _eval: { sincerityDelta: +11, effortOverride: "deep" },
+        },
+        {
+          id: "quick_autographs_exit",
+          label: "Раздать пару автографов у бровки и сослаться на плотный график тренировок",
+          subtext: "Дети сразу почувствуют дежурную отписку вместо настоящего участия.",
+          _eval: { sincerityDelta: -20, effortOverride: "brief", prCashIn: true },
+        },
+      ],
+    };
+  }
+
+  return {
+    dilemmaKind: "day_match_or_fatigue",
+    sceneTitle: `Испытание искренностью: «${venueName}»`,
+    sceneText: dateInfo.dayKind === "matchday"
+      ? `Сегодня день игры — мысли уже на стадионе, а в «${venueName}» люди чувствуют суету и спешку: «Вы приехали перед матчем ради галочки или по-настоящему?»`
+      : `После длинной дороги в «${venueName}» стало ясно, что простая раздача сувениров не поможет — людям нужно живое внимание, разговор и участие без спешки.`,
+    options: [
+      {
+        id: "stay_extra_hour",
+        label: "Забыть о часах, остаться ещё на час и по-настоящему вникнуть в дела людей",
+        subtext: "Живое тепло и тихое участие без камер — именно то, зачем приехал клуб.",
+        _eval: { sincerityDelta: +16, mediaOverride: "quiet", effortOverride: "deep" },
+      },
+      {
+        id: "take_patronage_word",
+        label: "Провести тёплую встречу и взять шефство — пообещать вернуться за 14 дней",
+        subtext: "Если вернётесь и сдержите слово, доверие города вырастет вдвойне.",
+        promiseText: `Повторная поддержка «${venueName}»`,
+        _eval: { sincerityDelta: +13, createPromiseText: `Шефство и возвращение в «${venueName}»`, promiseDays: 14 },
+      },
+      {
+        id: "finish_formally",
+        label: "Быстро раздать программки/подарки, сфотографироваться на выходе и уехать",
+        subtext: "Экономия сил, но люди уйдут с ощущением дежурного пиара.",
+        _eval: { sincerityDelta: -22, mediaOverride: "pr_cameras", effortOverride: "brief", prCashIn: true },
+      },
+    ],
+  };
+}
+
+function detectTextSinceritySignals(description: string, prevDescriptions: string[]) {
+  const txt = String(description || "").trim().toLowerCase();
+  const prHits = (txt.match(/пиар|pr\b|сми|пресса|камер|фотоотч|ролик|репортаж|баннер|логотип|спонсор|галочк|для отч|отчитат|промо|охваты/gi) || []).length;
+  const warmHits = (txt.match(/поговори|выслуш|сыграл|чай|без камер|обнял|помог|починил|научил|ребят|пациент|воспитанник|искренн|лично|поддержа|трениров|сетк|душ/gi) || []).length;
+  const isDuplicate = prevDescriptions.some((prev) => {
+    const p = String(prev || "").trim().toLowerCase();
+    return p.length >= 12 && (p === txt || (txt.length >= 20 && (p.includes(txt.slice(0, 20)) || txt.includes(p.slice(0, 20)))));
+  });
+  return { prHits, warmHits, isDuplicate, tooShort: txt.length < 22 };
+}
+
+async function evaluateCommunityImpact(
+  ctx: StadiumActivitiesServerContext,
+  params: {
+    teamObj: any;
+    catItem: CommunityActivityCatalogItem;
+    dateInfo: ReturnType<typeof classifyCommunityDate>;
+    venueName: string;
+    description: string;
+    participants: CommunityActivityParticipant[];
+    includeCoach: boolean;
+    coachName: string;
+    aidRub: number;
+    mediaMode: CommunityMediaMode;
+    effortLevel: CommunityEffortLevel;
+    dilemmaEval?: CommunityDilemmaOptionEval | null;
+    dilemmaChoiceLabel?: string;
+    isPrTrap?: boolean;
+    prefersQuiet?: boolean;
+    fulfillingPromise?: CommunityPromiseRecord | null;
+    recentSameWeekCount: number;
+    isNewCause: boolean;
+    prevDescriptions: string[];
+  }
+): Promise<{
+  deltaPoints: number;
+  sincerityScore: number;
+  sincerityTier: CommunitySincerityTier;
+  sinceritySummary: string;
+  reactionText: string;
+  source: "ai" | "fallback";
+}> {
+  const {
+    teamObj,
+    catItem,
+    dateInfo,
+    venueName,
+    description,
+    participants,
+    includeCoach,
+    coachName,
+    aidRub,
+    dilemmaEval,
+    dilemmaChoiceLabel,
+    isPrTrap,
+    prefersQuiet,
+    fulfillingPromise,
+    recentSameWeekCount,
+    isNewCause,
+    prevDescriptions,
+  } = params;
+
+  // Apply on-site overrides (for instance if player abandoned cameras or corrected proxy mistake!)
+  const effMedia: CommunityMediaMode = dilemmaEval?.mediaOverride || params.mediaMode || "quiet";
+  const effEffort: CommunityEffortLevel = dilemmaEval?.effortOverride || params.effortLevel || "deep";
+  const effPartCount = dilemmaEval?.proxyFix && participants.length === 0 ? 2 : participants.length;
+
+  const textSig = detectTextSinceritySignals(description, prevDescriptions);
+  let sincerity = 62;
+  const reasons: string[] = [];
+
+  if (effMedia === "quiet") {
+    sincerity += 18;
+    reasons.push("без камер и лишнего пафоса");
+  } else if (effMedia === "moderate") {
+    sincerity += 2;
+  } else {
+    sincerity -= 28;
+    reasons.push("пресс-служба и камеры на выезде");
+  }
+
+  if (effEffort === "deep") {
+    sincerity += 14;
+    reasons.push("полноценное живое участие");
+  } else if (effEffort === "brief") {
+    sincerity -= 5;
+    reasons.push("визит получился спешным");
+  } else {
+    sincerity -= 26;
+    reasons.push("передача помощи без живого общения");
+  }
+
+  if (dateInfo.dayKind === "ordinary_weekday") {
+    sincerity += 8;
+  } else if (dateInfo.dayKind === "matchday") {
+    sincerity -= 15;
+    reasons.push("выезд в день матча восприняли как прогрев");
+  }
+
+  if (effPartCount >= 2) sincerity += 6;
+  else if (effPartCount === 0) {
+    sincerity -= 16;
+    reasons.push("игроки не приехали лично");
+  }
+  if (includeCoach) sincerity += 4;
+
+  if (textSig.prHits > 0) {
+    sincerity -= Math.min(22, textSig.prHits * 10);
+    reasons.push("в формулировках чувствуется установка на отчёт и PR");
+  }
+  if (textSig.warmHits > 0) sincerity += Math.min(8, textSig.warmHits * 3);
+  if (textSig.tooShort) sincerity -= 8;
+  if (textSig.isDuplicate) {
+    sincerity -= 22;
+    reasons.push("шаблонное повторение прошлого текста");
+  }
+
+  if (prefersQuiet && effMedia === "pr_cameras") {
+    sincerity -= 12;
+    reasons.push("просили без камер, но клуб привёз съёмку");
+  }
+  if (isPrTrap && dilemmaEval?.prCashIn) {
+    sincerity -= 18;
+    reasons.push("показушная акция ради красивой картинки");
+  }
+  if (fulfillingPromise) {
+    sincerity += 14;
+    reasons.push("клуб сдержал данное ранее слово");
+  }
+  if (dilemmaEval) {
+    sincerity += Number(dilemmaEval.sincerityDelta || 0);
+  }
+
+  const sincerityScore = clamp(Math.round(sincerity), 0, 100);
+  const sincerityTier: CommunitySincerityTier =
+    sincerityScore >= 72
+      ? "heartfelt"
+      : sincerityScore >= 45
+        ? "ordinary"
+        : sincerityScore >= 25
+          ? "formal"
+          : "showoff";
+
+  // Calculate score delta from sincerity + effort + weekday multiplier (NEVER buys out fake PR!)
+  const spamDamp = recentSameWeekCount === 0 ? 1.0 : recentSameWeekCount === 1 ? 0.85 : recentSameWeekCount === 2 ? 0.6 : 0.35;
+  const diversityBonus = isNewCause ? 1.12 : 0.96;
+  const coachFactor = includeCoach ? 1.12 : 1.0;
+  const playerFactor = effPartCount === 0 ? 0.65 : clamp(0.95 + Math.min(4, effPartCount) * 0.1, 0.95, 1.35);
+  const aidGentleBonus = sincerityScore >= 50 && aidRub > 0 ? clamp(aidRub / 160_000, 0.1, 0.9) : 0;
+
+  let deltaPoints = 0;
+  if (sincerityTier === "heartfelt") {
+    const sinFactor = 0.72 + (sincerityScore - 72) * 0.015; // ~0.72..1.14
+    const raw =
+      catItem.baseWeight *
+        0.78 *
+        dateInfo.dayMultiplier *
+        sinFactor *
+        playerFactor *
+        coachFactor *
+        diversityBonus *
+        spamDamp +
+      aidGentleBonus +
+      (fulfillingPromise ? 2.4 : 0);
+    deltaPoints = +clamp(raw, 2.2, 8.2).toFixed(1);
+  } else if (sincerityTier === "ordinary") {
+    const sinFactor = 0.25 + (sincerityScore - 45) * 0.014;
+    const raw =
+      catItem.baseWeight * 0.55 * dateInfo.dayMultiplier * sinFactor * spamDamp +
+      aidGentleBonus * 0.5 +
+      (fulfillingPromise ? 1.4 : 0);
+    deltaPoints = +clamp(raw, 0.4, 2.5).toFixed(1);
+  } else if (sincerityTier === "formal") {
+    // Low utility or slight drop
+    deltaPoints = +(sincerityScore < 34 ? -0.8 : 0.2).toFixed(1);
+  } else {
+    // Show-off actively HURTS trust!
+    const penaltyMag = 1.3 + ((25 - sincerityScore) / 25) * 2.8 + (aidRub > 40_000 ? 0.4 : 0);
+    deltaPoints = +-clamp(penaltyMag, 1.2, 4.6).toFixed(1);
+  }
+
+  const partNames = participants.map((p) => p.name).join(", ");
+  const fallbackNames = partNames
+    ? `${partNames}${includeCoach && coachName ? ` и главный тренер ${coachName}` : ""}`
+    : includeCoach && coachName
+      ? `главный тренер ${coachName} и представители клуба`
+      : "представители клуба";
+
+  const heartfeltByCat: Record<CommunityCategoryId, string> = {
+    orphanage_visit: `Воспитанники «${venueName}» провели ${dateInfo.weekdayLabel.toLowerCase()} вместе с игроками: ${fallbackNames} без камер и пафоса сыграли с ребятами и остались на тёплый разговор за чаем.`,
+    hospital_visit: `В будний день ${fallbackNames} тихо навестили детей в «${venueName}» — в палатах долго не утихали разговоры, а врачи отметили искреннюю человеческую поддержку.`,
+    school_lesson: `Обычный школьный урок в «${venueName}» запомнился на весь год: ${fallbackNames} не торопились на фото, честно отработали разминку и пообщались с каждым школьником.`,
+    yard_clinic: `На районной коробке «${venueName}» ${fallbackNames} встали с местными ребятами в одну команду и выложились так же, как на тренировке основы.`,
+    inclusive_sport: `Тёплая встреча в «${venueName}»: ${fallbackNames} провели совместное занятие с адаптивной командой, подарив участникам живые эмоции и уважение на равных.`,
+    charity_aid: `Клуб «${teamObj.name}» без показухи помог «${venueName}»: ${fallbackNames} приехали лично, помогли руками и по-человечески пообщались с подопечными.`,
+    city_ecology: `Горожане и ${fallbackNames} вышли на общий будничный труд в «${venueName}» — жители района поблагодарили команду за дело, а не за лозунги.`,
+    blood_donor: `${fallbackNames} приняли участие в донорской акции в «${venueName}» в обычный рабочий день без пресс-службы и громких речей.`,
+    custom_community: `Искренний будничный выезд «${teamObj.name}» в «${venueName}»: ${fallbackNames} уделили людям живое время и заслужили настоящее уважение.`,
+  };
+
+  let reactionText = "";
+  if (sincerityTier === "heartfelt") {
+    reactionText = fulfillingPromise
+      ? `В «${venueName}» встретили как родных: клуб сдержал слово, ${fallbackNames} честно отработали встречу без камер, и доверие в городе заметно окрепло.`
+      : heartfeltByCat[catItem.id] || heartfeltByCat.custom_community;
+  } else if (sincerityTier === "ordinary") {
+    reactionText = `Встреча в «${venueName}» прошла спокойно и корректно: ${fallbackNames} помогли по делу, хотя жители ждали чуть больше живого, неформального общения.`;
+  } else if (sincerityTier === "formal") {
+    reactionText = `В «${venueName}» отметили помощь «${teamObj.name}», но поспешность и формальный тон оставили чувство прохладной «галочки» вместо душевного участия.`;
+  } else {
+    reactionText = `В «${venueName}» и в городе сразу раскусили показуху: камеры, спешка и ставка на пиар вместо живого тепла вызвали у людей раздражение и падение доверия.`;
+  }
+
+  const sinceritySummary = reasons.length
+    ? reasons.slice(0, 3).map((r, i) => (i === 0 ? r[0].toUpperCase() + r.slice(1) : r)).join(" · ")
+    : sincerityTier === "heartfelt"
+      ? "Тихий искренний выезд от всего сердца"
+      : "Стандартный визит";
+
+  let source: "ai" | "fallback" = "fallback";
+  if (ctx.hasLLM?.() && ctx.llmJSON && ctx.aiCtxRun) {
+    try {
+      const sys =
+        "Ты спортивный и городской хронист в России. Главный принцип Народного рейтинга: люди моментально отличают искреннее доброе дело в будни от показухи, пиара с камерами или формального откупа. Отвечай строго в JSON.";
+      const user = JSON.stringify({
+        club: teamObj.name,
+        city: teamObj.city || "",
+        cause: catItem.title,
+        date: dateInfo.dateStr,
+        weekday: dateInfo.weekdayLabel,
+        venue: venueName,
+        description,
+        choice: dilemmaChoiceLabel || "",
+        sincerityScore,
+        sincerityTier,
+        participants: participants.map((p) => p.name),
+        includeCoach,
+        aidRub,
+        baselineDelta: deltaPoints,
+        instruction:
+          'Верни JSON {"deltaAdjust": число от -0.5 до +0.5, "reaction": "1–2 живых предложения на русском о реакции людей/детей (если sincerityTier=showoff/formal — честно покажи разочарование от показухи/холодности, если heartfelt — тёплый отклик, без цифр и слова рейтинг)"}.',
+      });
+      const aiRes = await ctx.aiCtxRun(() => ctx.llmJSON!(sys, user, { task: "community_activity", temp: 0.7, max: 450 }));
+      if (aiRes && typeof aiRes === "object") {
+        const adj = Number(aiRes.deltaAdjust);
+        if (Number.isFinite(adj)) {
+          if (deltaPoints > 0) {
+            deltaPoints = +clamp(deltaPoints + clamp(adj, -0.5, 0.5), 0.2, 8.5).toFixed(1);
+          } else if (deltaPoints < 0) {
+            deltaPoints = +-clamp(Math.abs(deltaPoints) - clamp(adj, -0.4, 0.4), 0.8, 5.0).toFixed(1);
+          }
+        }
+        const txt = String(aiRes.reaction || "").replace(/\s+/g, " ").trim().slice(0, 290);
+        if (txt.length >= 16) {
+          reactionText = txt;
+          source = "ai";
+        }
+      }
+    } catch {
+      // keep deterministic response
+    }
+  }
+
+  return {
+    deltaPoints,
+    sincerityScore,
+    sincerityTier,
+    sinceritySummary,
+    reactionText,
+    source,
+  };
+}
+
 export function getClubCommunityHub(ctx: StadiumActivitiesServerContext, teamId: string) {
   const db = ctx.getDb();
   ensureStadiumActivitiesDb(db);
   const teamObj = ctx.team(teamId);
   if (!teamObj) return null;
 
-  const baseDate = ctx.getCurrentGameDate ? ctx.getCurrentGameDate() : new Date().toISOString().slice(0, 10);
+  const baseDate = getEffectiveCommunityDate(ctx);
+  // Ensure rating and overdue promises are evaluated cleanly first
+  const fanSummary = getClubFanRatingSummary(ctx, teamId);
+
   const clubActs: CommunityActivityRecord[] = (db.communityActivities || [])
     .filter((a: any) => a && a.teamId === teamId)
-    .sort((a: any, b: any) => String(b.activityDate || "").localeCompare(String(a.activityDate || "")) || String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+    .sort(
+      (a: any, b: any) =>
+        String(b.activityDate || "").localeCompare(String(a.activityDate || "")) ||
+        String(b.createdAt || "").localeCompare(String(a.createdAt || ""))
+    );
 
   const loggedDates = new Set(clubActs.map((a) => a.activityDate));
   const suggestedDates: any[] = [];
-  for (let offset = -1; offset <= 13; offset++) {
+  for (let offset = -2; offset <= 7; offset++) {
     const dStr = addDaysIso(baseDate, offset);
     const info = classifyCommunityDate(ctx, teamId, dStr);
     suggestedDates.push({
@@ -2044,10 +3050,23 @@ export function getClubCommunityHub(ctx: StadiumActivitiesServerContext, teamId:
   const scaleComp = String(teamObj.comp || "rpl").toLowerCase();
   const catalog = COMMUNITY_ACTIVITY_CATALOG.map((it) => ({
     ...it,
-    recommendedAidRub: it.recommendedAidRub > 0
-      ? Math.round((it.recommendedAidRub * getCompScaleFactor(scaleComp, scaleComp)) / 1000) * 1000
-      : 0,
+    recommendedAidRub:
+      it.recommendedAidRub > 0
+        ? Math.round((it.recommendedAidRub * getCompScaleFactor(scaleComp, scaleComp)) / 1000) * 1000
+        : 0,
   }));
+
+  const requests = generateCityRequestsForClub(ctx, teamObj, baseDate);
+  const promises = (db.communityPromises || [])
+    .filter((p: any) => p && p.teamId === teamId)
+    .sort((a: any, b: any) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
+    .slice(0, 15)
+    .map((p: CommunityPromiseRecord) => ({
+      ...p,
+      daysLeft: p.status === "active" ? diffDaysIso(p.dueDate, baseDate) : 0,
+    }));
+
+  const pendingVisit = sanitizePendingVisitForClient(db.communityPendingVisits?.[teamId] || null);
 
   return {
     teamId,
@@ -2058,111 +3077,318 @@ export function getClubCommunityHub(ctx: StadiumActivitiesServerContext, teamId:
     budgetEur: Math.round(Number(teamObj.budget || 0)),
     rubPerEur: RUB_PER_EUR,
     currentGameDate: baseDate,
-    fanRating: getClubFanRatingSummary(ctx, teamId),
+    maxAllowedDate: addDaysIso(baseDate, 7),
+    minAllowedDate: addDaysIso(baseDate, -14),
+    fanRating: fanSummary,
     catalog,
+    requests,
+    promises,
+    pendingVisit,
     roster,
     suggestedDates,
     activities: clubActs.slice(0, 30),
   };
 }
 
-async function evaluateCommunityImpact(
+function finalizeCommunityVisitCommit(
   ctx: StadiumActivitiesServerContext,
   params: {
-    teamObj: any;
-    catItem: CommunityActivityCatalogItem;
+    tObj: any;
+    teamId: string;
     dateInfo: ReturnType<typeof classifyCommunityDate>;
+    catItem: CommunityActivityCatalogItem;
     venueName: string;
     description: string;
     participants: CommunityActivityParticipant[];
     includeCoach: boolean;
     coachName: string;
+    mediaMode: CommunityMediaMode;
+    effortLevel: CommunityEffortLevel;
     aidRub: number;
-    recentSameWeekCount: number;
-    isNewCause: boolean;
+    requestId?: string | null;
+    fulfillingPromise: CommunityPromiseRecord | null;
+    dilemmaEval?: CommunityDilemmaOptionEval | null;
+    dilemmaChoiceLabel?: string;
+    isPrTrap?: boolean;
+    prefersQuiet?: boolean;
   }
-): Promise<{ deltaPoints: number; reactionText: string; source: "ai" | "fallback" }> {
-  const { teamObj, catItem, dateInfo, venueName, description, participants, includeCoach, coachName, aidRub, recentSameWeekCount, isNewCause } = params;
-  const partCount = participants.length;
-  const playerBonus = partCount === 0 ? 0.55 : clamp(0.95 + Math.min(4, partCount) * 0.12, 0.95, 1.45);
-  const coachBonus = includeCoach ? 1.15 : 1.0;
-  const diversityBonus = isNewCause ? 1.15 : 0.95;
-  const spamDamp = recentSameWeekCount === 0 ? 1.0 : recentSameWeekCount === 1 ? 0.85 : recentSameWeekCount === 2 ? 0.65 : 0.4;
-  const aidBonusPts = aidRub > 0 ? clamp(aidRub / 120_000, 0.2, 1.3) : 0;
-  const descQuality = description.trim().length >= 35 ? 1.08 : 1.0;
+) {
+  return (async () => {
+    const db = ctx.getDb();
+    const {
+      tObj,
+      teamId,
+      dateInfo,
+      catItem,
+      venueName,
+      description,
+      participants,
+      includeCoach,
+      coachName,
+      mediaMode,
+      effortLevel,
+      aidRub,
+      requestId,
+      fulfillingPromise,
+      dilemmaEval,
+      dilemmaChoiceLabel,
+      isPrTrap,
+      prefersQuiet,
+    } = params;
 
-  const basePts =
-    catItem.baseWeight *
-    dateInfo.dayMultiplier *
-    playerBonus *
-    coachBonus *
-    diversityBonus *
-    spamDamp *
-    descQuality +
-    aidBonusPts * dateInfo.dayMultiplier;
+    const weekStart = addDaysIso(dateInfo.dateStr, -6);
+    const weekEnd = addDaysIso(dateInfo.dateStr, 6);
+    const existingClubActs: CommunityActivityRecord[] = (db.communityActivities || []).filter(
+      (a: any) => a && a.teamId === teamId
+    );
+    const recentSameWeekCount = existingClubActs.filter(
+      (a) => a.activityDate >= weekStart && a.activityDate <= weekEnd
+    ).length;
+    const isNewCause = !existingClubActs.some((a) => a.categoryId === catItem.id);
+    const prevDescriptions = existingClubActs.slice(0, 6).map((a) => a.description);
 
-  let deltaPoints = +clamp(basePts, 0.9, 9.5).toFixed(1);
+    const evalRes = await evaluateCommunityImpact(ctx, {
+      teamObj: tObj,
+      catItem,
+      dateInfo,
+      venueName,
+      description,
+      participants,
+      includeCoach,
+      coachName,
+      aidRub,
+      mediaMode,
+      effortLevel,
+      dilemmaEval,
+      dilemmaChoiceLabel,
+      isPrTrap,
+      prefersQuiet,
+      fulfillingPromise,
+      recentSameWeekCount,
+      isNewCause,
+      prevDescriptions,
+    });
 
-  const partNames = participants.map((p) => p.name).join(", ");
-  const fallbackNames = partNames
-    ? `${partNames}${includeCoach && coachName ? ` и главный тренер ${coachName}` : ""}`
-    : includeCoach && coachName
-      ? `главный тренер ${coachName} и представители клуба`
-      : "представители клуба";
+    const createdAt = new Date().toISOString();
+    const actId = ctx.uid();
+    let promiseIdCreated: string | null = null;
+    let promiseCreated: CommunityPromiseRecord | null = null;
+    let promiseFulfilled: CommunityPromiseRecord | null = null;
 
-  const fallbackReactions: Record<CommunityCategoryId, string> = {
-    orphanage_visit: `Воспитанники «${venueName}» провели ${dateInfo.weekdayLabel.toLowerCase()} вместе с игроками: ${fallbackNames} сыграли мини-матч во дворе и оставили ребятам подарки без камер и пафоса.`,
-    hospital_visit: `В будний день ${fallbackNames} навестили детей в «${venueName}» — в палатах долго не утихали разговоры о футболе, а врачи отметили тёплую поддержку пациентов.`,
-    school_lesson: `Обычный школьный урок в «${venueName}» превратился в праздник: ${fallbackNames} провели разминку, эстафеты и ответили на десятки детских вопросов.`,
-    yard_clinic: `На районной коробке «${venueName}» в будний вечер собрались десятки ребят — ${fallbackNames} встали с ними в одну команду и провели честную тренировку.`,
-    inclusive_sport: `Тёплая встреча в «${venueName}»: ${fallbackNames} провели совместное занятие с адаптивной командой, подарив участникам живые эмоции и уверенность.`,
-    charity_aid: `Клуб «${teamObj.name}» без лишней огласки помог «${venueName}»: ${fallbackNames} лично привезли всё необходимое и пообщались с подопечными.`,
-    city_ecology: `Горожане и ${fallbackNames} в ${dateInfo.weekdayLabel.toLowerCase()} вышли на общую уборку и озеленение «${venueName}» — жители района поблагодарили команду за дело.`,
-    blood_donor: `${fallbackNames} приняли участие в донорской акции в «${venueName}» в обычный рабочий день, подав пример болельщикам и жителям города.`,
-    custom_community: `Искренний будничный выезд «${teamObj.name}» в «${venueName}»: ${fallbackNames} уделили время жителям города и заслужили уважение за реальную работу вне поля.`,
-  };
-
-  let reactionText = fallbackReactions[catItem.id] || fallbackReactions.custom_community;
-  let source: "ai" | "fallback" = "fallback";
-
-  if (ctx.hasLLM?.() && ctx.llmJSON && ctx.aiCtxRun) {
-    try {
-      const sys =
-        "Ты спортивный и городской хронист в России. Оцени искреннюю работу футбольного клуба с обществом вне поля (не по зрителям на матче, а по реальным делам в будние дни: детские дома, больницы, школы, двор, помощь жителям). Отвечай строго в JSON.";
-      const user = JSON.stringify({
-        club: teamObj.name,
-        city: teamObj.city || "",
-        cause: catItem.title,
-        date: dateInfo.dateStr,
-        weekday: dateInfo.weekdayLabel,
-        dayType: dateInfo.dayKindLabel,
-        venue: venueName,
-        description,
-        participants: participants.map((p) => p.name),
-        includeCoach,
-        aidRub,
-        baselineDelta: deltaPoints,
-        instruction:
-          'Верни JSON {"deltaAdjust": число от -0.8 до +1.2, "reaction": "1–2 живых тёплых предложения на русском об отклике людей и детей на этот визит без упоминания рейтингов и процентов"}.',
-      });
-      const aiRes = await ctx.aiCtxRun(() => ctx.llmJSON!(sys, user, { task: "community_activity", temp: 0.7, max: 500 }));
-      if (aiRes && typeof aiRes === "object") {
-        const adj = Number(aiRes.deltaAdjust);
-        if (Number.isFinite(adj)) {
-          deltaPoints = +clamp(deltaPoints + clamp(adj, -0.8, 1.2), 0.9, 9.8).toFixed(1);
-        }
-        const txt = String(aiRes.reaction || "").replace(/\s+/g, " ").trim().slice(0, 280);
-        if (txt.length >= 16) {
-          reactionText = txt;
-          source = "ai";
-        }
-      }
-    } catch {
-      // keep organic deterministic fallback
+    if (fulfillingPromise) {
+      fulfillingPromise.status = "fulfilled";
+      fulfillingPromise.fulfilledActivityId = actId;
+      fulfillingPromise.fulfilledDate = dateInfo.dateStr;
+      promiseFulfilled = fulfillingPromise;
+    } else if (dilemmaEval?.createPromiseText) {
+      const pRec: CommunityPromiseRecord = {
+        id: ctx.uid(),
+        teamId,
+        venueName,
+        categoryId: catItem.id,
+        categoryTitle: catItem.shortTitle,
+        title: dilemmaEval.createPromiseText,
+        createdDate: dateInfo.dateStr,
+        dueDate: addDaysIso(dateInfo.dateStr, dilemmaEval.promiseDays || 14),
+        status: "active",
+        penaltyPoints: 4.8,
+        createdAt,
+      };
+      db.communityPromises.unshift(pRec);
+      promiseIdCreated = pRec.id;
+      promiseCreated = pRec;
     }
+
+    const effMedia = dilemmaEval?.mediaOverride || mediaMode;
+    const effEffort = dilemmaEval?.effortOverride || effortLevel;
+    const aidEur = rubToEur(aidRub);
+
+    const record: CommunityActivityRecord = {
+      id: actId,
+      teamId,
+      season: String(ctx.S()),
+      requestId: requestId || null,
+      promiseIdFulfilled: promiseFulfilled?.id || null,
+      promiseIdCreated,
+      categoryId: catItem.id,
+      categoryTitle: catItem.shortTitle,
+      icon: catItem.icon,
+      activityDate: dateInfo.dateStr,
+      weekdayIndex: dateInfo.weekdayIndex,
+      weekdayLabel: dateInfo.weekdayLabel,
+      weekdayShort: dateInfo.weekdayShort,
+      dayKind: dateInfo.dayKind,
+      dayKindLabel: dateInfo.dayKindLabel,
+      dayMultiplier: dateInfo.dayMultiplier,
+      venueName,
+      description,
+      participants:
+        dilemmaEval?.proxyFix && participants.length === 0
+          ? [{ id: "squad_urgent", name: "Игроки основы" }]
+          : participants,
+      includeCoach,
+      coachName: includeCoach ? coachName : "",
+      mediaMode: effMedia,
+      effortLevel: effEffort,
+      sincerityScore: evalRes.sincerityScore,
+      sincerityTier: evalRes.sincerityTier,
+      sinceritySummary: evalRes.sinceritySummary,
+      dilemmaChoiceLabel: dilemmaChoiceLabel || "",
+      aidRub,
+      aidEur,
+      deltaPoints: evalRes.deltaPoints,
+      reactionText: evalRes.reactionText,
+      evalSource: evalRes.source,
+      createdAt,
+    };
+
+    db.communityActivities.unshift(record);
+
+    if (aidEur > 0) {
+      const curBudget = Math.round(Number(tObj.budget || 0));
+      const newBudget = curBudget - aidEur;
+      tObj.budget = newBudget;
+      db.budgetHistory.push({
+        id: ctx.uid(),
+        teamId: tObj.id,
+        type: "community_activity",
+        typeLabel: "Работа с обществом вне поля",
+        amount: -aidEur,
+        oldBudget: curBudget,
+        newBudget,
+        description: `${catItem.icon} ${catItem.shortTitle} («${venueName}», ${dateInfo.weekdayShort} ${dateInfo.dateStr}): помощь/инвентарь ${fmtRub(aidRub)}`,
+        date: dateInfo.dateStr,
+        timestamp: createdAt,
+        season: String(ctx.S()),
+      });
+    }
+
+    if (db.communityPendingVisits && db.communityPendingVisits[teamId]) {
+      delete db.communityPendingVisits[teamId];
+    }
+
+    ensureClubFanRating(ctx, teamId);
+    ctx.save();
+
+    return {
+      activity: record,
+      promiseCreated,
+      promiseFulfilled,
+    };
+  })();
+}
+
+function validateAndBuildVisitInput(ctx: StadiumActivitiesServerContext, teamId: string, b: any) {
+  const db = ctx.getDb();
+  ensureStadiumActivitiesDb(db);
+  const tObj = ctx.team(teamId);
+  if (!tObj) return { ok: false as const, error: "Клуб не найден", status: 404 };
+
+  const categoryId = String(b.categoryId || "orphanage_visit") as CommunityCategoryId;
+  const catItem = COMMUNITY_ACTIVITY_CATALOG.find((x) => x.id === categoryId);
+  if (!catItem) return { ok: false as const, error: "Неизвестное направление общественной работы", status: 400 };
+
+  const rawDate = String(b.activityDate || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+    return { ok: false as const, error: "Укажите дату выезда в формате ГГГГ-ММ-ДД", status: 400 };
   }
 
-  return { deltaPoints, reactionText, source };
+  const baseDate = getEffectiveCommunityDate(ctx);
+  const maxDate = addDaysIso(baseDate, 7);
+  const minDate = addDaysIso(baseDate, -14);
+  if (rawDate > maxDate) {
+    return { ok: false as const, error: `Нельзя планировать выезд дальше чем на 7 дней вперёд от игровой даты (${maxDate})`, status: 400 };
+  }
+  if (rawDate < minDate) {
+    return { ok: false as const, error: `Выбранная дата слишком далеко в прошлом (${minDate} — ${maxDate})`, status: 400 };
+  }
+
+  const dateInfo = classifyCommunityDate(ctx, teamId, rawDate);
+  const sameDayExists = (db.communityActivities || []).some(
+    (a: any) => a && a.teamId === teamId && a.activityDate === dateInfo.dateStr
+  );
+  if (sameDayExists) {
+    return {
+      ok: false as const,
+      error: `На ${dateInfo.dateStr} (${dateInfo.weekdayLabel}) клуб уже провёл общественную акцию. Выберите другой день.`,
+      status: 400,
+    };
+  }
+
+  const venueName = String(b.venueName || "").replace(/\s+/g, " ").trim().slice(0, 120) || catItem.defaultVenueHint;
+  const description = String(b.description || "").replace(/\s+/g, " ").trim().slice(0, 320);
+  if (description.length < 10) {
+    return { ok: false as const, error: "Опишите своими словами, что именно команда сделает для людей (минимум 10 символов)", status: 400 };
+  }
+
+  const mediaMode: CommunityMediaMode =
+    b.mediaMode === "pr_cameras" ? "pr_cameras" : b.mediaMode === "moderate" ? "moderate" : "quiet";
+  const effortLevel: CommunityEffortLevel =
+    b.effortLevel === "proxy" ? "proxy" : b.effortLevel === "brief" ? "brief" : "deep";
+
+  const aidRub = clamp(Math.round(Number(b.aidRub || 0)), 0, 1_000_000);
+  const aidEur = rubToEur(aidRub);
+  const curBudget = Math.round(Number(tObj.budget || 0));
+  if (aidEur > 0 && aidEur > Math.max(0, curBudget) + 25_000) {
+    return {
+      ok: false as const,
+      error: `Недостаточно бюджета клуба для материальной помощи (нужно ≈ €${fmtNumRu(aidEur)}, доступно €${fmtNumRu(curBudget)})`,
+      status: 400,
+    };
+  }
+
+  const rawPidList: string[] = Array.isArray(b.playerIds) ? b.playerIds.map(String) : [];
+  const rosterAll = ctx.playersOfTeam
+    ? ctx.playersOfTeam(teamId)
+    : (db.players || []).filter((p: any) => p && p.teamId === teamId);
+  const byId = new Map<string, any>(rosterAll.map((p: any) => [String(p.id), p]));
+  const participants: CommunityActivityParticipant[] = [];
+  for (const pid of [...new Set(rawPidList)].slice(0, 5)) {
+    const p = byId.get(pid);
+    if (p) participants.push({ id: String(p.id), name: String(p.name || "Игрок"), pos: p.pos || "" });
+  }
+  const includeCoach = !!b.includeCoach;
+  const coachName = String(tObj.coach?.name || "").trim();
+
+  const requestId = b.requestId ? String(b.requestId).trim() : null;
+  const reqMatch = requestId
+    ? generateCityRequestsForClub(ctx, tObj, baseDate).find((r) => r.id === requestId)
+    : null;
+
+  const activePromises: CommunityPromiseRecord[] = (db.communityPromises || []).filter(
+    (p: any) => p && p.teamId === teamId && p.status === "active"
+  );
+  let fulfillingPromise: CommunityPromiseRecord | null = null;
+  if (b.promiseIdToFulfill) {
+    fulfillingPromise = activePromises.find((p) => p.id === String(b.promiseIdToFulfill)) || null;
+  }
+  if (!fulfillingPromise) {
+    const vLow = venueName.toLowerCase();
+    fulfillingPromise =
+      activePromises.find(
+        (p) => p.venueName.toLowerCase() === vLow || p.categoryId === catItem.id
+      ) || null;
+  }
+
+  return {
+    ok: true as const,
+    tObj,
+    catItem,
+    dateInfo,
+    venueName,
+    description,
+    participants,
+    includeCoach,
+    coachName,
+    mediaMode,
+    effortLevel,
+    aidRub,
+    aidEur,
+    requestId: reqMatch?.id || null,
+    isPrTrap: !!reqMatch?.isPrTrap,
+    prefersQuiet: !!reqMatch?.prefersQuiet,
+    fulfillingPromise,
+  };
 }
 
 export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivitiesServerContext) {
@@ -2195,145 +3421,193 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
     }
   });
 
-  // Log & evaluate a new off-field community activity (e.g. orphanage visit on an ordinary weekday)
-  app.post("/api/club/community/activity", ctx.needClub, async (req: any, res: Response) => {
+  // Step 1 of interactive visit: Prepare & depart -> spawns live human dilemma at venue
+  app.post("/api/club/community/start", ctx.needClub, (req: any, res: Response) => {
     try {
-      const b = req.body || {};
+      const v = validateAndBuildVisitInput(ctx, req.tid, req.body || {});
+      if (!v.ok) return ctx.fail(res, v.error, v.status);
+
       const db = ctx.getDb();
-      ensureStadiumActivitiesDb(db);
-      const tObj = ctx.team(req.tid);
-      if (!tObj) return ctx.fail(res, "Клуб не найден", 404);
-
-      const categoryId = String(b.categoryId || "orphanage_visit") as CommunityCategoryId;
-      const catItem = COMMUNITY_ACTIVITY_CATALOG.find((x) => x.id === categoryId);
-      if (!catItem) return ctx.fail(res, "Неизвестное направление общественной работы", 400);
-
-      const rawDate = String(b.activityDate || "").trim();
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
-        return ctx.fail(res, "Укажите дату выезда в формате ГГГГ-ММ-ДД", 400);
-      }
-      const dateInfo = classifyCommunityDate(ctx, req.tid, rawDate);
-
-      // Anti-spam: 1 community action per calendar date per club
-      const sameDayExists = (db.communityActivities || []).some(
-        (a: any) => a && a.teamId === req.tid && a.activityDate === dateInfo.dateStr
-      );
-      if (sameDayExists) {
-        return ctx.fail(
-          res,
-          `На ${dateInfo.dateStr} (${dateInfo.weekdayLabel}) клуб уже провёл общественную акцию. Выберите другой будний день.`,
-          400
-        );
-      }
-
-      const venueName = String(b.venueName || "").replace(/\s+/g, " ").trim().slice(0, 120) || catItem.defaultVenueHint;
-      const description = String(b.description || "").replace(/\s+/g, " ").trim().slice(0, 320);
-      if (description.length < 10) {
-        return ctx.fail(res, "Коротко опишите, что именно клуб сделал вне поля (минимум 10 символов)", 400);
-      }
-
-      const aidRub = clamp(Math.round(Number(b.aidRub || 0)), 0, 1_000_000);
-      const aidEur = rubToEur(aidRub);
-      const curBudget = Math.round(Number(tObj.budget || 0));
-      if (aidEur > 0 && aidEur > Math.max(0, curBudget) + 25_000) {
-        return ctx.fail(
-          res,
-          `Недостаточно бюджета клуба для материальной помощи (нужно ≈ €${fmtNumRu(aidEur)}, доступно €${fmtNumRu(curBudget)})`,
-          400
-        );
-      }
-
-      const rawPidList: string[] = Array.isArray(b.playerIds) ? b.playerIds.map(String) : [];
-      const rosterAll = ctx.playersOfTeam
-        ? ctx.playersOfTeam(req.tid)
-        : (db.players || []).filter((p: any) => p && p.teamId === req.tid);
-      const byId = new Map<string, any>(rosterAll.map((p: any) => [String(p.id), p]));
-      const participants: CommunityActivityParticipant[] = [];
-      for (const pid of [...new Set(rawPidList)].slice(0, 5)) {
-        const p = byId.get(pid);
-        if (p) participants.push({ id: String(p.id), name: String(p.name || "Игрок"), pos: p.pos || "" });
-      }
-      const includeCoach = !!b.includeCoach;
-      const coachName = String(tObj.coach?.name || "").trim();
-
-      const weekStart = addDaysIso(dateInfo.dateStr, -6);
-      const weekEnd = addDaysIso(dateInfo.dateStr, 6);
-      const existingClubActs: CommunityActivityRecord[] = (db.communityActivities || []).filter(
-        (a: any) => a && a.teamId === req.tid
-      );
-      const recentSameWeekCount = existingClubActs.filter(
-        (a) => a.activityDate >= weekStart && a.activityDate <= weekEnd
+      const recentSameVenueCount = (db.communityActivities || []).filter(
+        (a: any) =>
+          a &&
+          a.teamId === req.tid &&
+          String(a.venueName || "").toLowerCase() === v.venueName.toLowerCase()
       ).length;
-      const isNewCause = !existingClubActs.some((a) => a.categoryId === catItem.id);
 
-      const evalRes = await evaluateCommunityImpact(ctx, {
-        teamObj: tObj,
-        catItem,
-        dateInfo,
-        venueName,
-        description,
-        participants,
-        includeCoach,
-        coachName,
-        aidRub,
-        recentSameWeekCount,
-        isNewCause,
+      const scenario = buildVisitDilemmaScenario({
+        teamObj: v.tObj,
+        catItem: v.catItem,
+        dateInfo: v.dateInfo,
+        venueName: v.venueName,
+        participants: v.participants,
+        includeCoach: v.includeCoach,
+        mediaMode: v.mediaMode,
+        effortLevel: v.effortLevel,
+        aidRub: v.aidRub,
+        isPrTrap: v.isPrTrap,
+        prefersQuiet: v.prefersQuiet,
+        fulfillingPromise: v.fulfillingPromise,
+        recentSameVenueCount,
       });
 
-      const createdAt = new Date().toISOString();
-      const record: CommunityActivityRecord = {
+      const pending: CommunityPendingVisitRecord = {
         id: ctx.uid(),
         teamId: req.tid,
         season: String(ctx.S()),
-        categoryId: catItem.id,
-        categoryTitle: catItem.shortTitle,
-        icon: catItem.icon,
-        activityDate: dateInfo.dateStr,
-        weekdayIndex: dateInfo.weekdayIndex,
-        weekdayLabel: dateInfo.weekdayLabel,
-        weekdayShort: dateInfo.weekdayShort,
-        dayKind: dateInfo.dayKind,
-        dayKindLabel: dateInfo.dayKindLabel,
-        dayMultiplier: dateInfo.dayMultiplier,
-        venueName,
-        description,
-        participants,
-        includeCoach,
-        coachName: includeCoach ? coachName : "",
-        aidRub,
-        aidEur,
-        deltaPoints: evalRes.deltaPoints,
-        reactionText: evalRes.reactionText,
-        evalSource: evalRes.source,
-        createdAt,
+        requestId: v.requestId,
+        promiseIdToFulfill: v.fulfillingPromise?.id || null,
+        isPrTrap: v.isPrTrap,
+        prefersQuiet: v.prefersQuiet,
+        categoryId: v.catItem.id,
+        categoryTitle: v.catItem.shortTitle,
+        icon: v.catItem.icon,
+        activityDate: v.dateInfo.dateStr,
+        weekdayIndex: v.dateInfo.weekdayIndex,
+        weekdayLabel: v.dateInfo.weekdayLabel,
+        weekdayShort: v.dateInfo.weekdayShort,
+        dayKind: v.dateInfo.dayKind,
+        dayKindLabel: v.dateInfo.dayKindLabel,
+        dayMultiplier: v.dateInfo.dayMultiplier,
+        venueName: v.venueName,
+        description: v.description,
+        participants: v.participants,
+        includeCoach: v.includeCoach,
+        coachName: v.coachName,
+        mediaMode: v.mediaMode,
+        effortLevel: v.effortLevel,
+        aidRub: v.aidRub,
+        aidEur: v.aidEur,
+        dilemmaKind: scenario.dilemmaKind,
+        sceneTitle: scenario.sceneTitle,
+        sceneText: scenario.sceneText,
+        options: scenario.options,
+        createdAt: new Date().toISOString(),
       };
 
-      db.communityActivities.unshift(record);
-
-      if (aidEur > 0) {
-        const newBudget = curBudget - aidEur;
-        tObj.budget = newBudget;
-        db.budgetHistory.push({
-          id: ctx.uid(),
-          teamId: tObj.id,
-          type: "community_activity",
-          typeLabel: "Работа с обществом вне поля",
-          amount: -aidEur,
-          oldBudget: curBudget,
-          newBudget,
-          description: `${catItem.icon} ${catItem.shortTitle} («${venueName}», ${dateInfo.weekdayShort} ${dateInfo.dateStr}): подарки/помощь ${fmtRub(aidRub)}`,
-          date: dateInfo.dateStr,
-          timestamp: createdAt,
-          season: String(ctx.S()),
-        });
-      }
-
-      ensureClubFanRating(ctx, req.tid);
+      db.communityPendingVisits[req.tid] = pending;
       ctx.save();
 
       res.json({
         ok: 1,
-        activity: record,
+        pendingVisit: sanitizePendingVisitForClient(pending),
+        hub: getClubCommunityHub(ctx, req.tid),
+      });
+    } catch (err: any) {
+      return ctx.fail(res, err?.message || "Ошибка начала выезда к обществу", 500);
+    }
+  });
+
+  // Cancel / re-plan an unresolved visit dilemma
+  app.post("/api/club/community/cancel", ctx.needClub, (req: any, res: Response) => {
+    try {
+      const db = ctx.getDb();
+      ensureStadiumActivitiesDb(db);
+      if (db.communityPendingVisits?.[req.tid]) {
+        delete db.communityPendingVisits[req.tid];
+        ctx.save();
+      }
+      res.json({ ok: 1, hub: getClubCommunityHub(ctx, req.tid) });
+    } catch (err: any) {
+      return ctx.fail(res, err?.message || "Ошибка отмены выезда", 500);
+    }
+  });
+
+  // Step 2 of interactive visit: Resolve the live on-site dilemma -> calculate sincerity & commit!
+  app.post("/api/club/community/resolve", ctx.needClub, async (req: any, res: Response) => {
+    try {
+      const b = req.body || {};
+      const db = ctx.getDb();
+      ensureStadiumActivitiesDb(db);
+      const pending: CommunityPendingVisitRecord | undefined = db.communityPendingVisits?.[req.tid];
+      if (!pending || (b.visitId && pending.id !== String(b.visitId))) {
+        return ctx.fail(res, "Активный выезд не найден — начните оформление заново", 404);
+      }
+
+      const tObj = ctx.team(req.tid);
+      if (!tObj) return ctx.fail(res, "Клуб не найден", 404);
+
+      const catItem = COMMUNITY_ACTIVITY_CATALOG.find((x) => x.id === pending.categoryId) || COMMUNITY_ACTIVITY_CATALOG[0];
+      const opt = pending.options.find((o) => o.id === String(b.choiceId || "")) || pending.options[0];
+      if (!opt) return ctx.fail(res, "Выберите вариант поведения на месте", 400);
+
+      const totalAidRub = clamp(Number(pending.aidRub || 0) + Number(opt.extraAidRub || 0), 0, 1_500_000);
+      const totalAidEur = rubToEur(totalAidRub);
+      const curBudget = Math.round(Number(tObj.budget || 0));
+      if (totalAidEur > 0 && totalAidEur > Math.max(0, curBudget) + 25_000) {
+        return ctx.fail(
+          res,
+          `Недостаточно бюджета клуба для выбранного варианта помощи (нужно ≈ €${fmtNumRu(totalAidEur)}, доступно €${fmtNumRu(curBudget)})`,
+          400
+        );
+      }
+
+      const dateInfo = classifyCommunityDate(ctx, req.tid, pending.activityDate);
+      const fulfillingPromise: CommunityPromiseRecord | null = pending.promiseIdToFulfill
+        ? (db.communityPromises || []).find((p: any) => p && p.id === pending.promiseIdToFulfill && p.status === "active") || null
+        : null;
+
+      const committed = await finalizeCommunityVisitCommit(ctx, {
+        tObj,
+        teamId: req.tid,
+        dateInfo,
+        catItem,
+        venueName: pending.venueName,
+        description: pending.description,
+        participants: pending.participants,
+        includeCoach: pending.includeCoach,
+        coachName: pending.coachName,
+        mediaMode: pending.mediaMode,
+        effortLevel: pending.effortLevel,
+        aidRub: totalAidRub,
+        requestId: pending.requestId,
+        fulfillingPromise,
+        dilemmaEval: opt._eval,
+        dilemmaChoiceLabel: opt.label,
+        isPrTrap: pending.isPrTrap,
+        prefersQuiet: pending.prefersQuiet,
+      });
+
+      res.json({
+        ok: 1,
+        activity: committed.activity,
+        promiseCreated: committed.promiseCreated,
+        promiseFulfilled: committed.promiseFulfilled,
+        hub: getClubCommunityHub(ctx, req.tid),
+      });
+    } catch (err: any) {
+      return ctx.fail(res, err?.message || "Ошибка завершения визита", 500);
+    }
+  });
+
+  // Direct single-step fallback endpoint (kept compatible, routed through same sincerity engine)
+  app.post("/api/club/community/activity", ctx.needClub, async (req: any, res: Response) => {
+    try {
+      const v = validateAndBuildVisitInput(ctx, req.tid, req.body || {});
+      if (!v.ok) return ctx.fail(res, v.error, v.status);
+
+      const committed = await finalizeCommunityVisitCommit(ctx, {
+        tObj: v.tObj,
+        teamId: req.tid,
+        dateInfo: v.dateInfo,
+        catItem: v.catItem,
+        venueName: v.venueName,
+        description: v.description,
+        participants: v.participants,
+        includeCoach: v.includeCoach,
+        coachName: v.coachName,
+        mediaMode: v.mediaMode,
+        effortLevel: v.effortLevel,
+        aidRub: v.aidRub,
+        requestId: v.requestId,
+        fulfillingPromise: v.fulfillingPromise,
+        isPrTrap: v.isPrTrap,
+        prefersQuiet: v.prefersQuiet,
+      });
+
+      res.json({
+        ok: 1,
+        activity: committed.activity,
         hub: getClubCommunityHub(ctx, req.tid),
       });
     } catch (err: any) {
