@@ -462,9 +462,13 @@ export interface CommunityPendingVisitRecord {
   effortLevel: CommunityEffortLevel;
   aidRub: number;
   aidEur: number;
+  plannedPromiseText?: string;
+  plannedPromiseDays?: number;
   dilemmaKind: string;
   sceneTitle: string;
   sceneText: string;
+  scenePromptHint?: string;
+  sceneSource?: "ai" | "fallback";
   options: CommunityDilemmaOptionRecord[];
   createdAt: string;
 }
@@ -488,6 +492,7 @@ export interface CommunityActivityRecord {
   dayMultiplier: number;
   venueName: string;
   description: string;
+  userResolution?: string;
   participants: CommunityActivityParticipant[];
   includeCoach: boolean;
   coachName: string;
@@ -2513,9 +2518,13 @@ function sanitizePendingVisitForClient(v: CommunityPendingVisitRecord | null) {
     effortLevel: v.effortLevel,
     aidRub: v.aidRub,
     aidEur: v.aidEur,
+    plannedPromiseText: v.plannedPromiseText || "",
+    plannedPromiseDays: v.plannedPromiseDays || 14,
     sceneTitle: v.sceneTitle,
     sceneText: v.sceneText,
-    options: v.options.map((o) => ({
+    scenePromptHint: v.scenePromptHint || "",
+    sceneSource: v.sceneSource || "fallback",
+    options: (v.options || []).map((o) => ({
       id: o.id,
       label: o.label,
       subtext: o.subtext,
@@ -2526,220 +2535,245 @@ function sanitizePendingVisitForClient(v: CommunityPendingVisitRecord | null) {
   };
 }
 
-function buildVisitDilemmaScenario(params: {
+function inferTopicFromText(venueName: string, description: string, extraText = ""): CommunityActivityCatalogItem {
+  const combined = `${venueName} ${description} ${extraText}`.toLowerCase();
+  const pick = (id: CommunityCategoryId) =>
+    COMMUNITY_ACTIVITY_CATALOG.find((x) => x.id === id) || COMMUNITY_ACTIVITY_CATALOG[COMMUNITY_ACTIVITY_CATALOG.length - 1];
+
+  if (/детдом|детск[а-яё]*\s+дом|интернат|сирот/.test(combined)) return pick("orphanage_visit");
+  if (/больниц|госпитал|палат|клиник|реабилитац|врач|онко|педиатр|стационар/.test(combined)) return pick("hospital_visit");
+  if (/школ|класс|урок|физкульт|ученик|лицей|гимназ|колледж|институт|универс/.test(combined)) return pick("school_lesson");
+  if (/двор|коробк|площадк|квартал|микрорайон|мальчишк|уличн/.test(combined)) return pick("yard_clinic");
+  if (/адаптив|инклюз|овз|незряч|инвалид|паралимп|коляс|слабослыш|особенн[а-яё]+\s+здоров/.test(combined)) return pick("inclusive_sport");
+  if (/приют|собак|кошк|животн|ветер|пенсион|малоимущ|семь|нужда|сбор\s+вещ|продукт|корм/.test(combined)) return pick("charity_aid");
+  if (/субботник|парк|сквер|дерев|уборк|эколог|мусор|алле|покрас|чист/.test(combined)) return pick("city_ecology");
+  if (/донор|кров|переливан/.test(combined)) return pick("blood_donor");
+  return pick("custom_community");
+}
+
+function analyzeFreeFormSignals(text: string, prevDescriptions: string[]) {
+  const raw = String(text || "").replace(/\s+/g, " ").trim();
+  const txt = raw.toLowerCase();
+
+  const prMatches =
+    txt.match(
+      /пиар|pr\b|сми|пресса|журналист|телевид|тв\b|камер|оператор|фотограф|фотоотч|фотосесс|пресс-?вол|баннер|ролик|репортаж|тикток|reels|шортс|сторис|блогер|охваты|инфоповод|спонсор|логотип|для отч|отчитат|галочк|показух|пафос|промо|медийк|реклам|позов[а-яё]*\s+прес|снять\s+видео|красивую\s+картинк/gi
+    ) || [];
+  const quietMatches =
+    txt.match(
+      /без\s+камер|без\s+прес|без\s+сми|тихо|без\s+огласк|не\s+афишир|не\s+снима|никаких\s+фото|без\s+показух|без\s+баннер|без\s+журналист|инкогнито|молча|просто\s+помо/gi
+    ) || [];
+  const proxyMatches =
+    txt.match(
+      /курьер|доставк|через\s+охран|остави[а-яё]*\s+у\s+вход|водитель|без\s+игрок|отправ[а-яё]*\s+коробк|переда[а-яё]+\s+пакет|закину[а-яё]*\s+и\s+уе|откуп|скинуть\s+ден/gi
+    ) || [];
+  const rushMatches =
+    txt.match(
+      /на\s+(5|пять|10|десять|15|пятнадцать)\s+минут|на\s+ходу|побыстре|быстро\s+уех|мимоход|пробегом|сфоткаться\s+и\s+уй|разда[а-яё]*\s+флаер|спешим|торопим|формальн|для\s+вида/gi
+    ) || [];
+  const warmMatches =
+    txt.match(
+      /поговор|выслуш|сыгра|поигра|чай|чаепит|обня|помог|почин|натяну|научи|побега|разминк|трениров|матч\s+с\s+ребят|в\s+одной\s+команд|своими\s+рук|убер|высад|приготов|подар|совет|поддерж|душевн|искрен|от\s+всей\s+душ|по-человеч|удел[а-яё]+\s+врем|оста[а-яё]+\s+на\s+час|пообща|посид|узнал|поблагодар|договор[а-яё]+\s+вернут|регулярн|приед[а-яё]+\s+ещё/gi
+    ) || [];
+
+  const lettersOnly = txt.replace(/[^а-яёa-z]/gi, "");
+  const cyrillicLetters = (txt.match(/[а-яё]/gi) || []).length;
+  const words = txt.split(/[^а-яёa-z0-9]+/i).filter((w) => w.length >= 2);
+  const uniqueWords = new Set(words);
+  const repeatedCharRun = /(.)\1{4,}/i.test(txt);
+  const isGibberish =
+    raw.length < 10 ||
+    lettersOnly.length < 7 ||
+    words.length < 2 ||
+    (words.length >= 4 && uniqueWords.size <= 2) ||
+    repeatedCharRun ||
+    (cyrillicLetters < 4 && lettersOnly.length < 16);
+
+  const isDuplicate = prevDescriptions.some((prev) => {
+    const p = String(prev || "").trim().toLowerCase();
+    return p.length >= 14 && (p === txt || (txt.length >= 24 && (p.includes(txt.slice(0, 22)) || txt.includes(p.slice(0, 22)))));
+  });
+
+  // Only treat cameras/PR as hostile when they weren't explicitly banished by "без камер/без прессы"
+  const explicitAntiPr = quietMatches.length > 0 && prMatches.length <= quietMatches.length;
+  const effectivePrHits = explicitAntiPr ? 0 : prMatches.length;
+
+  let inferredMedia: CommunityMediaMode = "moderate";
+  if (quietMatches.length > 0 && effectivePrHits === 0) inferredMedia = "quiet";
+  else if (effectivePrHits > 0) inferredMedia = "pr_cameras";
+  else if (warmMatches.length >= 2) inferredMedia = "quiet";
+
+  let inferredEffort: CommunityEffortLevel = "deep";
+  if (proxyMatches.length > 0) inferredEffort = "proxy";
+  else if (rushMatches.length > 0 || raw.length < 24) inferredEffort = "brief";
+
+  return {
+    prHits: effectivePrHits,
+    rawPrMentions: prMatches.length,
+    quietHits: quietMatches.length,
+    proxyHits: proxyMatches.length,
+    rushHits: rushMatches.length,
+    warmHits: warmMatches.length,
+    isGibberish,
+    isDuplicate,
+    wordCount: words.length,
+    inferredMedia,
+    inferredEffort,
+  };
+}
+
+function buildDeterministicFreeFormScene(params: {
   teamObj: any;
   catItem: CommunityActivityCatalogItem;
   dateInfo: ReturnType<typeof classifyCommunityDate>;
   venueName: string;
+  description: string;
   participants: CommunityActivityParticipant[];
   includeCoach: boolean;
-  mediaMode: CommunityMediaMode;
-  effortLevel: CommunityEffortLevel;
   aidRub: number;
-  isPrTrap: boolean;
-  prefersQuiet: boolean;
   fulfillingPromise: CommunityPromiseRecord | null;
-  recentSameVenueCount: number;
+  signals: ReturnType<typeof analyzeFreeFormSignals>;
 }): {
   dilemmaKind: string;
   sceneTitle: string;
   sceneText: string;
-  options: CommunityDilemmaOptionRecord[];
+  scenePromptHint: string;
 } {
-  const { teamObj, catItem, dateInfo, venueName, participants, mediaMode, effortLevel, isPrTrap, prefersQuiet, fulfillingPromise } = params;
-  const leadPlayer = participants[0]?.name || "капитан команды";
+  const { teamObj, catItem, dateInfo, venueName, description, participants, includeCoach, fulfillingPromise, signals } = params;
   const clubName = String(teamObj.name || "Клуб");
-  const scale = getCompScaleFactor(teamObj.comp, teamObj.comp);
-  const repairAidRub = Math.max(15_000, Math.round((30_000 * scale) / 5000) * 5000);
+  const leadPlayer = participants[0]?.name || (includeCoach && teamObj.coach?.name ? teamObj.coach.name : "представитель клуба");
 
   if (fulfillingPromise) {
     return {
       dilemmaKind: "promise_return",
       sceneTitle: `Возвращение по слову: «${venueName}»`,
-      sceneText: `Ребята и сотрудники «${venueName}» сразу узнали вас — они действительно ждали этого дня и держали в голове ваше прошлое обещание. У входа дежурит администратор, предлагая ограничиться быстрым фото для отчёта в вестибюле, но дети уже ждут в зале.`,
-      options: [
-        {
-          id: "keep_word_deep",
-          label: "Отправить всех в зал и честно отработать встречу с ребятами",
-          subtext: "Пройти без суеты к тем, кому обещали, провести полную тренировку и тёплый разговор.",
-          _eval: { sincerityDelta: +18, effortOverride: "deep", mediaOverride: "quiet" },
-        },
-        {
-          id: "keep_word_moderate",
-          label: "Поприветствовать администрацию пару минут и затем пойти к детям",
-          subtext: "Выполнить данное слово, но без лишней душевной глубины — спокойно и по-деловому.",
-          _eval: { sincerityDelta: +6 },
-        },
-        {
-          id: "keep_word_rush",
-          label: "Сфотографироваться в вестибюле для галочки — время поджимает",
-          subtext: "С формальной стороны визит состоялся, но дети увидят игроков лишь издалека.",
-          _eval: { sincerityDelta: -24, effortOverride: "brief", mediaOverride: "pr_cameras", prCashIn: true },
-        },
-      ],
+      sceneText: `В «${venueName}» сразу вспомнили ваше обещание («${fulfillingPromise.title}»). Люди вышли встречать команду уже в коридоре — дети проверяют, действительно ли «${clubName}» вернулся по-настоящему, а не закрыть формальность.`,
+      scenePromptHint: "Опишите, как пройдёт сама встреча и чем она закончится для людей.",
     };
   }
 
-  if (isPrTrap) {
+  if (signals.isGibberish) {
     return {
-      dilemmaKind: "pr_trap",
-      sceneTitle: `Атриум «${venueName}»: камеры и пресс-волл`,
-      sceneText: `На месте всё готово для эффектной картинки: прожекторы, баннер агентства и фотограф. Но подопечных социальных учреждений здесь нет — только прохожие и пара блогеров. За углом при этом находится обычный городской центр помощи семьям, куда просили занести вещи без лишнего шума.`,
-      options: [
-        {
-          id: "ditch_pr_go_people",
-          label: "Свернуть съёмку у ТРЦ и тихо поехать помогать в соседний центр",
-          subtext: "Отказаться от пустых охватов и потратить время на реальных людей без камер.",
-          _eval: { sincerityDelta: +22, mediaOverride: "quiet", effortOverride: "deep" },
-        },
-        {
-          id: "do_both_quietly",
-          label: "Отказаться от баннеров и пообщаться с горожанами вживую",
-          subtext: "Убрать рекламный антураж, спокойно поговорить с болельщиками и детьми.",
-          _eval: { sincerityDelta: +4, mediaOverride: "moderate" },
-        },
-        {
-          id: "stay_glossy_pr",
-          label: "Отснять яркий ролик у пресс-волла за 15 минут и уехать на базу",
-          subtext: "Идеальный контент для отчёта — но горожане сразу поймут цену такой «доброты».",
-          _eval: { sincerityDelta: -28, mediaOverride: "pr_cameras", effortOverride: "brief", prCashIn: true },
-        },
-      ],
+      dilemmaKind: "unclear_plan",
+      sceneTitle: `Непонятный визит: «${venueName}»`,
+      sceneText: `На месте люди в «${venueName}» в недоумении: из сбивчивого плана клуба никто толком не понял, зачем приехала команда и чем именно вы хотите помочь.`,
+      scenePromptHint: "Объясните на месте по-человечески, что конкретно вы делаете прямо сейчас.",
     };
   }
 
-  if (effortLevel === "proxy" || participants.length === 0) {
+  if (signals.prHits > 0) {
     return {
-      dilemmaKind: "cold_proxy",
-      sceneTitle: `На пороге «${venueName}» ждут живых людей`,
-      sceneText: `Воспитатели и дети выглядывают из окон: в «${venueName}» надеялись увидеть настоящих футболистов ${clubName}, а вместо этого у входа пока стоят коробки или сотрудники без состава. На выезд ещё можно позвать ${leadPlayer} или хотя бы переформатировать встречу.`,
-      options: [
-        {
-          id: "call_players_now",
-          label: "Срочно договориться и привезти игроков на живое общение без камер",
-          subtext: "Поменять планы на ходу: живая встреча ценнее любых коробок у охраны.",
-          _eval: { sincerityDelta: +18, proxyFix: true, mediaOverride: "quiet", effortOverride: "deep" },
-        },
-        {
-          id: "leave_warm_promise",
-          label: "Лично передать помощь, поговорить с директором и твёрдо пообещать приезд состава",
-          subtext: "Сегодня полноценного выезда не вышло, но вы берёте на себя слово вернуться за 14 дней.",
-          promiseText: `Приехать составом с живой тренировкой в «${venueName}»`,
-          _eval: { sincerityDelta: +2, createPromiseText: `Приехать составом в «${venueName}»`, promiseDays: 14 },
-        },
-        {
-          id: "drop_boxes_and_leave",
-          label: "Оставить пакеты у входа, сделать фото для отчёта и сразу уехать",
-          subtext: "Формальность закрыта, но внутри осталось неприятное ощущение откупа.",
-          _eval: { sincerityDelta: -24, prCashIn: true },
-        },
-      ],
+      dilemmaKind: "cameras_tension",
+      sceneTitle: `На месте: косые взгляды в «${venueName}»`,
+      sceneText: `В «${venueName}» сразу заметили подготовку к съёмкам и пиару. Администратор и старшие ребята напряглись и переглядываются: «Мы думали, вы просто к нам в гости заглянули, а тут опять камеры и отчёты…»`,
+      scenePromptHint: "Вы можете всё переиграть прямо сейчас: отказаться от съёмки, поменять формат или продолжить как задумали.",
     };
   }
 
-  if (mediaMode === "pr_cameras" || prefersQuiet) {
+  if (signals.proxyHits > 0 || (participants.length === 0 && !includeCoach)) {
     return {
-      dilemmaKind: "cameras_vs_heart",
-      sceneTitle: `Момент на выезде: съёмочная группа в «${venueName}»`,
-      sceneText: `Как только ${leadPlayer} и команда зашли в «${venueName}», фотограф и пиарщик попросили детей выстроиться в шеренгу под клубным баннером — «чтобы кадр получился солидным для новостей». Ребята заметно зажались и опустили глаза.`,
-      options: [
-        {
-          id: "ban_cameras_play",
-          label: "Вежливо попросить камеры уйти и спокойно остаться играть с ребятами",
-          subtext: "Никаких постановочных фото — только искренний разговор и общее дело.",
-          _eval: { sincerityDelta: +20, mediaOverride: "quiet", effortOverride: "deep" },
-        },
-        {
-          id: "compromise_after",
-          label: "Убрать баннер, но сделать один честный снимок в конце по желанию самих ребят",
-          subtext: "Скромная фиксация без показухи и давления.",
-          _eval: { sincerityDelta: +4, mediaOverride: "moderate" },
-        },
-        {
-          id: "stage_photo_op",
-          label: "Построить всех под баннером, отснять ролик и свернуться через 20 минут",
-          subtext: "Картинка выйдет глянцевой, но дети и персонал сразу почувствуют показуху.",
-          _eval: { sincerityDelta: -26, mediaOverride: "pr_cameras", effortOverride: "brief", prCashIn: true },
-        },
-      ],
+      dilemmaKind: "nobody_from_squad",
+      sceneTitle: `На пороге «${venueName}» ждут живых лиц`,
+      sceneText: `Сотрудники «${venueName}» выглядывают во двор: передача или визит проходит без футболистов основы и без тренера. Люди благодарят за внимание, но честно спрашивают, неужели игроки «${clubName}» не нашли часа заехать в будний день.`,
+      scenePromptHint: "Решите, как вырулить ситуацию прямо сейчас: подключить кого-то из команды, остаться и помочь руками или пообещать реальный приезд.",
     };
   }
 
-  if (catItem.id === "yard_clinic" || catItem.id === "school_lesson" || catItem.id === "orphanage_visit") {
+  if (dateInfo.dayKind === "matchday") {
     return {
-      dilemmaKind: "broken_net_or_promise",
-      sceneTitle: `Своя правда на площадке «${venueName}»`,
-      sceneText: `На месте выяснилось, что старые ворота стоят без сетки, а два мяча совсем сдуты. Зато глаза у ребят горят: один парень робко спрашивает у ${leadPlayer}, правда ли звёзды пришли ради них, или «приедут один раз и забудут».`,
-      options: [
-        {
-          id: "heart_and_promise",
-          label: "Сыграть на полную катушку и дать слово вернуться с тренировкой за 14 дней",
-          subtext: "Отдать всего себя сейчас и взять шефство — но обещание придётся сдержать!",
-          promiseText: `Повторный искренний выезд к ребятам в «${venueName}»`,
-          _eval: { sincerityDelta: +16, effortOverride: "deep", createPromiseText: `Вернуться к ребятам в «${venueName}»`, promiseDays: 14 },
-        },
-        {
-          id: "fix_gear_together",
-          label: `Докупить сетку и мячи прямо сейчас (${fmtRub(repairAidRub)}) и натянуть вместе с детьми`,
-          subtext: "Живая бытовая помощь своими руками без лишних слов и пафоса.",
-          extraAidRub: repairAidRub,
-          _eval: { sincerityDelta: +18, effortOverride: "deep" },
-        },
-        {
-          id: "honest_today_only",
-          label: "Честно провести полную встречу сегодня, не раздавая пустых обещаний",
-          subtext: "Надёжный, человеческий выезд по совести без долга на будущее.",
-          _eval: { sincerityDelta: +11, effortOverride: "deep" },
-        },
-        {
-          id: "quick_autographs_exit",
-          label: "Раздать пару автографов у бровки и сослаться на плотный график тренировок",
-          subtext: "Дети сразу почувствуют дежурную отписку вместо настоящего участия.",
-          _eval: { sincerityDelta: -20, effortOverride: "brief", prCashIn: true },
-        },
-      ],
+      dilemmaKind: "matchday_rush",
+      sceneTitle: `День игры и визит в «${venueName}»`,
+      sceneText: `До матча «${dateInfo.matchLabel || clubName}» считанные часы, и в «${venueName}» это сразу чувствуется — все понимают, что команде пора на стадион. Кто-то вполголоса спрашивает ${leadPlayer}: «Успеете вообще побыть с нами или через десять минут убежите на разминку?»`,
+      scenePromptHint: "Опишите, как команда поведёт себя в этой спешке и что действительно сделает до отъезда.",
+    };
+  }
+
+  if (catItem.id === "orphanage_visit" || catItem.id === "yard_clinic" || catItem.id === "school_lesson") {
+    return {
+      dilemmaKind: "live_human_moment",
+      sceneTitle: `На площадке в «${venueName}»`,
+      sceneText: `Ваш замысел («${description.slice(0, 120)}${description.length > 120 ? "…" : ""}») задал хороший тон, но в живой обстановке всё сложнее плана: двое самых тихих ребят стоят в стороне и стесняются подойти к ${leadPlayer}, а инвентаря на всех не хватает.`,
+      scenePromptHint: "Напишите своими словами, что именно вы сделаете на месте в этот момент.",
     };
   }
 
   return {
-    dilemmaKind: "day_match_or_fatigue",
-    sceneTitle: `Испытание искренностью: «${venueName}»`,
-    sceneText: dateInfo.dayKind === "matchday"
-      ? `Сегодня день игры — мысли уже на стадионе, а в «${venueName}» люди чувствуют суету и спешку: «Вы приехали перед матчем ради галочки или по-настоящему?»`
-      : `После длинной дороги в «${venueName}» стало ясно, что простая раздача сувениров не поможет — людям нужно живое внимание, разговор и участие без спешки.`,
-    options: [
-      {
-        id: "stay_extra_hour",
-        label: "Забыть о часах, остаться ещё на час и по-настоящему вникнуть в дела людей",
-        subtext: "Живое тепло и тихое участие без камер — именно то, зачем приехал клуб.",
-        _eval: { sincerityDelta: +16, mediaOverride: "quiet", effortOverride: "deep" },
-      },
-      {
-        id: "take_patronage_word",
-        label: "Провести тёплую встречу и взять шефство — пообещать вернуться за 14 дней",
-        subtext: "Если вернётесь и сдержите слово, доверие города вырастет вдвойне.",
-        promiseText: `Повторная поддержка «${venueName}»`,
-        _eval: { sincerityDelta: +13, createPromiseText: `Шефство и возвращение в «${venueName}»`, promiseDays: 14 },
-      },
-      {
-        id: "finish_formally",
-        label: "Быстро раздать программки/подарки, сфотографироваться на выходе и уехать",
-        subtext: "Экономия сил, но люди уйдут с ощущением дежурного пиара.",
-        _eval: { sincerityDelta: -22, mediaOverride: "pr_cameras", effortOverride: "brief", prCashIn: true },
-      },
-    ],
+    dilemmaKind: "live_human_moment",
+    sceneTitle: `Живая встреча в «${venueName}»`,
+    sceneText: `Когда ${leadPlayer} и команда прибыли в «${venueName}», стало ясно: заготовленного сценария мало — люди тянутся к обычному живому разговору, просят внимания к своим бытовым мелочам и смотрят, насколько вы включитесь по-настоящему.`,
+    scenePromptHint: "Свободно опишите дальнейшие действия команды и ваши слова людям на месте.",
   };
 }
 
-function detectTextSinceritySignals(description: string, prevDescriptions: string[]) {
-  const txt = String(description || "").trim().toLowerCase();
-  const prHits = (txt.match(/пиар|pr\b|сми|пресса|камер|фотоотч|ролик|репортаж|баннер|логотип|спонсор|галочк|для отч|отчитат|промо|охваты/gi) || []).length;
-  const warmHits = (txt.match(/поговори|выслуш|сыграл|чай|без камер|обнял|помог|починил|научил|ребят|пациент|воспитанник|искренн|лично|поддержа|трениров|сетк|душ/gi) || []).length;
-  const isDuplicate = prevDescriptions.some((prev) => {
-    const p = String(prev || "").trim().toLowerCase();
-    return p.length >= 12 && (p === txt || (txt.length >= 20 && (p.includes(txt.slice(0, 20)) || txt.includes(p.slice(0, 20)))));
-  });
-  return { prHits, warmHits, isDuplicate, tooShort: txt.length < 22 };
+async function buildFreeFormVisitScene(
+  ctx: StadiumActivitiesServerContext,
+  params: {
+    teamObj: any;
+    catItem: CommunityActivityCatalogItem;
+    dateInfo: ReturnType<typeof classifyCommunityDate>;
+    venueName: string;
+    description: string;
+    participants: CommunityActivityParticipant[];
+    includeCoach: boolean;
+    aidRub: number;
+    fulfillingPromise: CommunityPromiseRecord | null;
+    plannedPromiseText: string;
+    prevDescriptions: string[];
+  }
+): Promise<{
+  dilemmaKind: string;
+  sceneTitle: string;
+  sceneText: string;
+  scenePromptHint: string;
+  source: "ai" | "fallback";
+}> {
+  const signals = analyzeFreeFormSignals(params.description, params.prevDescriptions);
+  const fb = buildDeterministicFreeFormScene({ ...params, signals });
+
+  if (signals.isGibberish || !ctx.hasLLM?.() || !ctx.llmJSON || !ctx.aiCtxRun) {
+    return { ...fb, source: "fallback" };
+  }
+
+  try {
+    const sys =
+      "Ты автор живых текстовых сцен для футбольного симулятора в России. Пользователь сам придумал выезд клуба к обществу в городе (без шаблонов). Опиши короткую, жизненную сцену прямо на месте события: что неожиданно происходит, как реагируют люди и какой человеческий выбор или трудность возникает прямо сейчас. Не давай готовых вариантов A/B/C, не упоминай баллы/рейтинг, не читай мораль.";
+    const user = JSON.stringify({
+      club: params.teamObj.name,
+      city: params.teamObj.city || "",
+      date: params.dateInfo.dateStr,
+      weekday: params.dateInfo.weekdayLabel,
+      dayKind: params.dateInfo.dayKindLabel,
+      venue: params.venueName,
+      userPlan: params.description,
+      participants: params.participants.map((p) => p.name),
+      includeCoach: params.includeCoach,
+      coachName: params.includeCoach ? params.teamObj.coach?.name || "" : "",
+      aidRub: params.aidRub,
+      fulfillingPromise: params.fulfillingPromise?.title || "",
+      userNewPromise: params.plannedPromiseText || "",
+      instruction:
+        'Верни строго JSON: {"sceneTitle": "короткий заголовок до 60 символов", "sceneText": "2–3 живых предложения о том, что команда видит на месте и какая человеческая ситуация/вопрос возникли прямо перед ними", "promptHint": "1 короткая подсказка (до 90 символов), на что пользователю ответить своими словами"}',
+    });
+    const ai = await ctx.aiCtxRun(() => ctx.llmJSON!(sys, user, { json: true, task: "community_scene", temp: 0.78, max: 520 }));
+    if (ai && typeof ai === "object") {
+      const sTitle = String(ai.sceneTitle || "").replace(/\s+/g, " ").trim().slice(0, 75);
+      const sText = String(ai.sceneText || "").replace(/\s+/g, " ").trim().slice(0, 420);
+      const sHint = String(ai.promptHint || "").replace(/\s+/g, " ").trim().slice(0, 120);
+      if (sTitle.length >= 5 && sText.length >= 25) {
+        return {
+          dilemmaKind: fb.dilemmaKind,
+          sceneTitle: sTitle,
+          sceneText: sText,
+          scenePromptHint: sHint || fb.scenePromptHint,
+          source: "ai",
+        };
+      }
+    }
+  } catch {
+    // keep deterministic scene
+  }
+
+  return { ...fb, source: "fallback" };
 }
 
 async function evaluateCommunityImpact(
@@ -2750,17 +2784,17 @@ async function evaluateCommunityImpact(
     dateInfo: ReturnType<typeof classifyCommunityDate>;
     venueName: string;
     description: string;
+    userResolution?: string;
+    sceneText?: string;
     participants: CommunityActivityParticipant[];
     includeCoach: boolean;
     coachName: string;
     aidRub: number;
-    mediaMode: CommunityMediaMode;
-    effortLevel: CommunityEffortLevel;
-    dilemmaEval?: CommunityDilemmaOptionEval | null;
-    dilemmaChoiceLabel?: string;
-    isPrTrap?: boolean;
-    prefersQuiet?: boolean;
+    mediaMode?: CommunityMediaMode;
+    effortLevel?: CommunityEffortLevel;
     fulfillingPromise?: CommunityPromiseRecord | null;
+    newPromiseText?: string;
+    newPromiseDays?: number;
     recentSameWeekCount: number;
     isNewCause: boolean;
     prevDescriptions: string[];
@@ -2771,6 +2805,9 @@ async function evaluateCommunityImpact(
   sincerityTier: CommunitySincerityTier;
   sinceritySummary: string;
   reactionText: string;
+  inferredMedia: CommunityMediaMode;
+  inferredEffort: CommunityEffortLevel;
+  topicLabel: string;
   source: "ai" | "fallback";
 }> {
   const {
@@ -2779,211 +2816,196 @@ async function evaluateCommunityImpact(
     dateInfo,
     venueName,
     description,
+    userResolution = "",
+    sceneText = "",
     participants,
     includeCoach,
     coachName,
     aidRub,
-    dilemmaEval,
-    dilemmaChoiceLabel,
-    isPrTrap,
-    prefersQuiet,
     fulfillingPromise,
+    newPromiseText = "",
     recentSameWeekCount,
     isNewCause,
     prevDescriptions,
   } = params;
 
-  // Apply on-site overrides (for instance if player abandoned cameras or corrected proxy mistake!)
-  const effMedia: CommunityMediaMode = dilemmaEval?.mediaOverride || params.mediaMode || "quiet";
-  const effEffort: CommunityEffortLevel = dilemmaEval?.effortOverride || params.effortLevel || "deep";
-  const effPartCount = dilemmaEval?.proxyFix && participants.length === 0 ? 2 : participants.length;
+  const planSig = analyzeFreeFormSignals(description, prevDescriptions);
+  const resSig = analyzeFreeFormSignals(userResolution, prevDescriptions);
+  const fullText = `${description} ${userResolution}`.trim();
+  const fullSig = analyzeFreeFormSignals(fullText, prevDescriptions);
 
-  const textSig = detectTextSinceritySignals(description, prevDescriptions);
-  let sincerity = 62;
+  // Resolution overrides initial plan tone if user fixed a mistake on the spot (e.g. sent cameras away!)
+  const resolvedCancelledPr = resSig.quietHits > 0 && resSig.prHits === 0;
+  const effMedia: CommunityMediaMode = resolvedCancelledPr
+    ? "quiet"
+    : resSig.prHits > 0
+      ? "pr_cameras"
+      : fullSig.inferredMedia;
+
+  const effEffort: CommunityEffortLevel =
+    resSig.warmHits >= 2 && !resSig.proxyHits
+      ? "deep"
+      : resSig.proxyHits > 0
+        ? "proxy"
+        : fullSig.inferredEffort;
+
+  // Detect if someone mentioned calling/inviting players in resolution when none were selected initially
+  const broughtPlayersOnSpot = participants.length === 0 && /вызва[а-яё]*\s+игрок|привез[а-яё]*\s+состав|позва[а-яё]*\s+ребят\s+из\s+основ|подтяну[а-яё]*\s+футболист/i.test(userResolution);
+  const effPartCount = broughtPlayersOnSpot ? 2 : participants.length;
+
+  let sincerity = 56;
   const reasons: string[] = [];
 
-  if (effMedia === "quiet") {
-    sincerity += 18;
-    reasons.push("без камер и лишнего пафоса");
-  } else if (effMedia === "moderate") {
-    sincerity += 2;
+  if (fullSig.isGibberish || (userResolution && resSig.isGibberish)) {
+    sincerity = 14;
+    reasons.push("бессмысленная или шаблонная отписка вместо реального дела");
   } else {
-    sincerity -= 28;
-    reasons.push("пресс-служба и камеры на выезде");
+    if (effMedia === "quiet") {
+      sincerity += 18;
+      if (resolvedCancelledPr && planSig.prHits > 0) {
+        sincerity += 6;
+        reasons.push("отказались от камер прямо на месте ради людей");
+      } else {
+        reasons.push("спокойно, без камер и пиара");
+      }
+    } else if (effMedia === "pr_cameras") {
+      sincerity -= 28;
+      reasons.push("сделана ставка на камеры, отчёт и PR");
+    } else {
+      sincerity += 4;
+    }
+
+    if (effEffort === "deep") {
+      sincerity += 12;
+      if (fullSig.warmHits >= 2) reasons.push("конкретное живое участие и тепло");
+    } else if (effEffort === "brief") {
+      sincerity -= 8;
+      reasons.push("слишком поспешный визит для галочки");
+    } else {
+      sincerity -= 26;
+      reasons.push("формальная передача без живого присутствия");
+    }
+
+    if (dateInfo.dayKind === "ordinary_weekday") {
+      sincerity += 8;
+      reasons.push("обычный будний день вне поля");
+    } else if (dateInfo.dayKind === "matchday") {
+      sincerity -= 16;
+      reasons.push("выезд в день матча сочли околофутбольным пиаром");
+    }
+
+    if (effPartCount >= 2) sincerity += 6;
+    else if (effPartCount === 0 && !includeCoach) {
+      sincerity -= 14;
+      reasons.push("ни игроки, ни главный тренер не участвовали лично");
+    }
+    if (includeCoach) sincerity += 4;
+
+    if (fullSig.prHits > 0 && !resolvedCancelledPr) {
+      sincerity -= Math.min(22, fullSig.prHits * 9);
+    }
+    if (fullSig.warmHits > 0) {
+      sincerity += Math.min(12, fullSig.warmHits * 3);
+    }
+    if (fullSig.wordCount >= 18 && fullSig.prHits === 0 && fullSig.proxyHits === 0) {
+      sincerity += 5;
+    } else if (fullSig.wordCount < 7) {
+      sincerity -= 10;
+      reasons.push("слишком скупое описание без живых деталей");
+    }
+    if (planSig.isDuplicate || resSig.isDuplicate) {
+      sincerity -= 24;
+      reasons.push("повторение старого шаблона слово в слово");
+    }
+    if (fulfillingPromise) {
+      sincerity += 14;
+      reasons.push("клуб вернулся и сдержал своё слово");
+    }
+    if (newPromiseText.trim().length >= 6) {
+      sincerity += 4;
+      reasons.push("взято конкретное обещание перед людьми");
+    }
   }
 
-  if (effEffort === "deep") {
-    sincerity += 14;
-    reasons.push("полноценное живое участие");
-  } else if (effEffort === "brief") {
-    sincerity -= 5;
-    reasons.push("визит получился спешным");
-  } else {
-    sincerity -= 26;
-    reasons.push("передача помощи без живого общения");
-  }
+  let sincerityScore = clamp(Math.round(sincerity), 0, 100);
+  const tierFromScore = (sc: number): CommunitySincerityTier =>
+    sc >= 72 ? "heartfelt" : sc >= 45 ? "ordinary" : sc >= 25 ? "formal" : "showoff";
 
-  if (dateInfo.dayKind === "ordinary_weekday") {
-    sincerity += 8;
-  } else if (dateInfo.dayKind === "matchday") {
-    sincerity -= 15;
-    reasons.push("выезд в день матча восприняли как прогрев");
-  }
-
-  if (effPartCount >= 2) sincerity += 6;
-  else if (effPartCount === 0) {
-    sincerity -= 16;
-    reasons.push("игроки не приехали лично");
-  }
-  if (includeCoach) sincerity += 4;
-
-  if (textSig.prHits > 0) {
-    sincerity -= Math.min(22, textSig.prHits * 10);
-    reasons.push("в формулировках чувствуется установка на отчёт и PR");
-  }
-  if (textSig.warmHits > 0) sincerity += Math.min(8, textSig.warmHits * 3);
-  if (textSig.tooShort) sincerity -= 8;
-  if (textSig.isDuplicate) {
-    sincerity -= 22;
-    reasons.push("шаблонное повторение прошлого текста");
-  }
-
-  if (prefersQuiet && effMedia === "pr_cameras") {
-    sincerity -= 12;
-    reasons.push("просили без камер, но клуб привёз съёмку");
-  }
-  if (isPrTrap && dilemmaEval?.prCashIn) {
-    sincerity -= 18;
-    reasons.push("показушная акция ради красивой картинки");
-  }
-  if (fulfillingPromise) {
-    sincerity += 14;
-    reasons.push("клуб сдержал данное ранее слово");
-  }
-  if (dilemmaEval) {
-    sincerity += Number(dilemmaEval.sincerityDelta || 0);
-  }
-
-  const sincerityScore = clamp(Math.round(sincerity), 0, 100);
-  const sincerityTier: CommunitySincerityTier =
-    sincerityScore >= 72
-      ? "heartfelt"
-      : sincerityScore >= 45
-        ? "ordinary"
-        : sincerityScore >= 25
-          ? "formal"
-          : "showoff";
-
-  // Calculate score delta from sincerity + effort + weekday multiplier (NEVER buys out fake PR!)
-  const spamDamp = recentSameWeekCount === 0 ? 1.0 : recentSameWeekCount === 1 ? 0.85 : recentSameWeekCount === 2 ? 0.6 : 0.35;
-  const diversityBonus = isNewCause ? 1.12 : 0.96;
-  const coachFactor = includeCoach ? 1.12 : 1.0;
-  const playerFactor = effPartCount === 0 ? 0.65 : clamp(0.95 + Math.min(4, effPartCount) * 0.1, 0.95, 1.35);
-  const aidGentleBonus = sincerityScore >= 50 && aidRub > 0 ? clamp(aidRub / 160_000, 0.1, 0.9) : 0;
-
-  let deltaPoints = 0;
-  if (sincerityTier === "heartfelt") {
-    const sinFactor = 0.72 + (sincerityScore - 72) * 0.015; // ~0.72..1.14
-    const raw =
-      catItem.baseWeight *
-        0.78 *
-        dateInfo.dayMultiplier *
-        sinFactor *
-        playerFactor *
-        coachFactor *
-        diversityBonus *
-        spamDamp +
-      aidGentleBonus +
-      (fulfillingPromise ? 2.4 : 0);
-    deltaPoints = +clamp(raw, 2.2, 8.2).toFixed(1);
-  } else if (sincerityTier === "ordinary") {
-    const sinFactor = 0.25 + (sincerityScore - 45) * 0.014;
-    const raw =
-      catItem.baseWeight * 0.55 * dateInfo.dayMultiplier * sinFactor * spamDamp +
-      aidGentleBonus * 0.5 +
-      (fulfillingPromise ? 1.4 : 0);
-    deltaPoints = +clamp(raw, 0.4, 2.5).toFixed(1);
-  } else if (sincerityTier === "formal") {
-    // Low utility or slight drop
-    deltaPoints = +(sincerityScore < 34 ? -0.8 : 0.2).toFixed(1);
-  } else {
-    // Show-off actively HURTS trust!
-    const penaltyMag = 1.3 + ((25 - sincerityScore) / 25) * 2.8 + (aidRub > 40_000 ? 0.4 : 0);
-    deltaPoints = +-clamp(penaltyMag, 1.2, 4.6).toFixed(1);
-  }
+  let sincerityTier: CommunitySincerityTier = tierFromScore(sincerityScore);
+  let topicLabel = catItem.shortTitle;
 
   const partNames = participants.map((p) => p.name).join(", ");
   const fallbackNames = partNames
     ? `${partNames}${includeCoach && coachName ? ` и главный тренер ${coachName}` : ""}`
     : includeCoach && coachName
-      ? `главный тренер ${coachName} и представители клуба`
+      ? `главный тренер ${coachName} и сотрудники клуба`
       : "представители клуба";
 
-  const heartfeltByCat: Record<CommunityCategoryId, string> = {
-    orphanage_visit: `Воспитанники «${venueName}» провели ${dateInfo.weekdayLabel.toLowerCase()} вместе с игроками: ${fallbackNames} без камер и пафоса сыграли с ребятами и остались на тёплый разговор за чаем.`,
-    hospital_visit: `В будний день ${fallbackNames} тихо навестили детей в «${venueName}» — в палатах долго не утихали разговоры, а врачи отметили искреннюю человеческую поддержку.`,
-    school_lesson: `Обычный школьный урок в «${venueName}» запомнился на весь год: ${fallbackNames} не торопились на фото, честно отработали разминку и пообщались с каждым школьником.`,
-    yard_clinic: `На районной коробке «${venueName}» ${fallbackNames} встали с местными ребятами в одну команду и выложились так же, как на тренировке основы.`,
-    inclusive_sport: `Тёплая встреча в «${venueName}»: ${fallbackNames} провели совместное занятие с адаптивной командой, подарив участникам живые эмоции и уважение на равных.`,
-    charity_aid: `Клуб «${teamObj.name}» без показухи помог «${venueName}»: ${fallbackNames} приехали лично, помогли руками и по-человечески пообщались с подопечными.`,
-    city_ecology: `Горожане и ${fallbackNames} вышли на общий будничный труд в «${venueName}» — жители района поблагодарили команду за дело, а не за лозунги.`,
-    blood_donor: `${fallbackNames} приняли участие в донорской акции в «${venueName}» в обычный рабочий день без пресс-службы и громких речей.`,
-    custom_community: `Искренний будничный выезд «${teamObj.name}» в «${venueName}»: ${fallbackNames} уделили людям живое время и заслужили настоящее уважение.`,
-  };
-
   let reactionText = "";
-  if (sincerityTier === "heartfelt") {
+  if (fullSig.isGibberish) {
+    reactionText = `В «${venueName}» не поняли замысла клуба «${teamObj.name}» — вместо живого участия получилась сухая формальность, оставившая горожан в недоумении.`;
+  } else if (sincerityTier === "heartfelt") {
     reactionText = fulfillingPromise
-      ? `В «${venueName}» встретили как родных: клуб сдержал слово, ${fallbackNames} честно отработали встречу без камер, и доверие в городе заметно окрепло.`
-      : heartfeltByCat[catItem.id] || heartfeltByCat.custom_community;
+      ? `В «${venueName}» встретили как своих: ${fallbackNames} вернулись по слову в будний день и честно провели время с людьми без всякой показухи.`
+      : `Живой, честный визит «${teamObj.name}» в «${venueName}»: ${fallbackNames} уделили людям настоящее время и тепло, без лишней суеты и камер.`;
   } else if (sincerityTier === "ordinary") {
-    reactionText = `Встреча в «${venueName}» прошла спокойно и корректно: ${fallbackNames} помогли по делу, хотя жители ждали чуть больше живого, неформального общения.`;
+    reactionText = `Встреча в «${venueName}» прошла ровно и спокойно: ${fallbackNames} выполнили обещанное по делу, но людям немного не хватило личной теплоты.`;
   } else if (sincerityTier === "formal") {
-    reactionText = `В «${venueName}» отметили помощь «${teamObj.name}», но поспешность и формальный тон оставили чувство прохладной «галочки» вместо душевного участия.`;
+    reactionText = `В «${venueName}» заметили поспешность и формальный подход — полезный жест остался холодным, словно пункт в отчёте.`;
   } else {
-    reactionText = `В «${venueName}» и в городе сразу раскусили показуху: камеры, спешка и ставка на пиар вместо живого тепла вызвали у людей раздражение и падение доверия.`;
+    reactionText = `В «${venueName}» и городе сразу раскусили показуху: ставка на пиар, суету или пустую отписку вызвала раздражение вместо доверия.`;
   }
 
-  const sinceritySummary = reasons.length
+  let sinceritySummary = reasons.length
     ? reasons.slice(0, 3).map((r, i) => (i === 0 ? r[0].toUpperCase() + r.slice(1) : r)).join(" · ")
     : sincerityTier === "heartfelt"
-      ? "Тихий искренний выезд от всего сердца"
-      : "Стандартный визит";
+      ? "Искреннее личное участие в будний день"
+      : "Обычный городской визит";
 
+  // Ask Gemini to judge the user's actual free-form story + live resolution honestly!
   let source: "ai" | "fallback" = "fallback";
-  if (ctx.hasLLM?.() && ctx.llmJSON && ctx.aiCtxRun) {
+  if (!fullSig.isGibberish && ctx.hasLLM?.() && ctx.llmJSON && ctx.aiCtxRun) {
     try {
       const sys =
-        "Ты спортивный и городской хронист в России. Главный принцип Народного рейтинга: люди моментально отличают искреннее доброе дело в будни от показухи, пиара с камерами или формального откупа. Отвечай строго в JSON.";
+        "Ты честный, проницательный городской наблюдатель в России, оценивающий работу футбольного клуба с обществом вне поля. Пользователь САМ написал план и САМ решил своими словами, как повести себя на месте. Оцени искренность поступка (0–100): от всего сердца ли он (обычные будни, живое тепло, отказ от камер/пафоса, выполнение обещаний) или это показуха/PR/откуп деньгами/лень/отписка. Будь справедлив, не хвали за пустые слова и обязательно чувствуй разницу между красивой рекламой и живой заботой.";
       const user = JSON.stringify({
         club: teamObj.name,
         city: teamObj.city || "",
-        cause: catItem.title,
         date: dateInfo.dateStr,
         weekday: dateInfo.weekdayLabel,
+        dayKind: dateInfo.dayKindLabel,
         venue: venueName,
-        description,
-        choice: dilemmaChoiceLabel || "",
-        sincerityScore,
-        sincerityTier,
+        userPlan: description,
+        scene: sceneText,
+        userOnSiteResolution: userResolution,
         participants: participants.map((p) => p.name),
         includeCoach,
+        coachName: includeCoach ? coachName : "",
         aidRub,
-        baselineDelta: deltaPoints,
+        fulfillingPromise: fulfillingPromise?.title || "",
+        newPromise: newPromiseText || "",
+        isDuplicateText: planSig.isDuplicate || resSig.isDuplicate,
+        baselineSincerity: sincerityScore,
         instruction:
-          'Верни JSON {"deltaAdjust": число от -0.5 до +0.5, "reaction": "1–2 живых предложения на русском о реакции людей/детей (если sincerityTier=showoff/formal — честно покажи разочарование от показухи/холодности, если heartfelt — тёплый отклик, без цифр и слова рейтинг)"}.',
+          'Верни строго JSON: {"sincerityScore": целое 0..100, "topicLabel": "короткая тема дела 2-3 слова", "sincerityReason": "1 короткая фраза до 110 симв. почему люди так оценили поступок", "reaction": "2 живых предложения на русском о реакции людей/детей именно на то, что написал пользователь (без цифр рейтинга)"}',
       });
-      const aiRes = await ctx.aiCtxRun(() => ctx.llmJSON!(sys, user, { task: "community_activity", temp: 0.7, max: 450 }));
+      const aiRes = await ctx.aiCtxRun(() => ctx.llmJSON!(sys, user, { json: true, task: "community_activity", temp: 0.65, max: 520 }));
       if (aiRes && typeof aiRes === "object") {
-        const adj = Number(aiRes.deltaAdjust);
-        if (Number.isFinite(adj)) {
-          if (deltaPoints > 0) {
-            deltaPoints = +clamp(deltaPoints + clamp(adj, -0.5, 0.5), 0.2, 8.5).toFixed(1);
-          } else if (deltaPoints < 0) {
-            deltaPoints = +-clamp(Math.abs(deltaPoints) - clamp(adj, -0.4, 0.4), 0.8, 5.0).toFixed(1);
-          }
+        const aiSin = Number(aiRes.sincerityScore);
+        if (Number.isFinite(aiSin)) {
+          // Blend AI judgment (60%) with structural heuristics (40%), keeping matchday & duplicate limits intact
+          let blended = Math.round(clamp(aiSin, 0, 100) * 0.6 + sincerityScore * 0.4);
+          if (dateInfo.dayKind === "matchday") blended = Math.min(blended, 62);
+          if (planSig.isDuplicate || resSig.isDuplicate) blended = Math.min(blended, 42);
+          if (fullSig.prHits > 0 && !resolvedCancelledPr) blended = Math.min(blended, 48);
+          sincerityScore = clamp(blended, 0, 100);
+          sincerityTier = tierFromScore(sincerityScore);
         }
-        const txt = String(aiRes.reaction || "").replace(/\s+/g, " ").trim().slice(0, 290);
+        const tLbl = String(aiRes.topicLabel || "").replace(/\s+/g, " ").trim().slice(0, 42);
+        if (tLbl.length >= 3) topicLabel = tLbl;
+        const sReason = String(aiRes.sincerityReason || "").replace(/\s+/g, " ").trim().slice(0, 130);
+        if (sReason.length >= 6) sinceritySummary = sReason;
+        const txt = String(aiRes.reaction || "").replace(/\s+/g, " ").trim().slice(0, 340);
         if (txt.length >= 16) {
           reactionText = txt;
           source = "ai";
@@ -2994,12 +3016,51 @@ async function evaluateCommunityImpact(
     }
   }
 
+  // Final deltaPoints calculation from calibrated sincerityScore + weekday + promises + effort
+  const spamDamp = recentSameWeekCount === 0 ? 1.0 : recentSameWeekCount === 1 ? 0.85 : recentSameWeekCount === 2 ? 0.6 : 0.35;
+  const diversityBonus = isNewCause ? 1.12 : 0.96;
+  const coachFactor = includeCoach ? 1.12 : 1.0;
+  const playerFactor = effPartCount === 0 ? (includeCoach ? 0.82 : 0.65) : clamp(0.95 + Math.min(4, effPartCount) * 0.1, 0.95, 1.35);
+  const aidGentleBonus = sincerityScore >= 50 && aidRub > 0 ? clamp(aidRub / 160_000, 0.1, 0.9) : 0;
+
+  let deltaPoints = 0;
+  if (sincerityTier === "heartfelt") {
+    const sinFactor = 0.72 + (sincerityScore - 72) * 0.015;
+    const raw =
+      catItem.baseWeight *
+        0.8 *
+        dateInfo.dayMultiplier *
+        sinFactor *
+        playerFactor *
+        coachFactor *
+        diversityBonus *
+        spamDamp +
+      aidGentleBonus +
+      (fulfillingPromise ? 2.4 : 0);
+    deltaPoints = +clamp(raw, 2.2, 8.5).toFixed(1);
+  } else if (sincerityTier === "ordinary") {
+    const sinFactor = 0.25 + (sincerityScore - 45) * 0.015;
+    const raw =
+      catItem.baseWeight * 0.56 * dateInfo.dayMultiplier * sinFactor * spamDamp +
+      aidGentleBonus * 0.5 +
+      (fulfillingPromise ? 1.4 : 0);
+    deltaPoints = +clamp(raw, 0.4, 2.6).toFixed(1);
+  } else if (sincerityTier === "formal") {
+    deltaPoints = +(sincerityScore < 34 ? -0.9 : 0.2).toFixed(1);
+  } else {
+    const penaltyMag = 1.4 + ((25 - sincerityScore) / 25) * 3.0 + (aidRub > 40_000 ? 0.4 : 0);
+    deltaPoints = +-clamp(penaltyMag, 1.2, 4.8).toFixed(1);
+  }
+
   return {
     deltaPoints,
     sincerityScore,
     sincerityTier,
     sinceritySummary,
     reactionText,
+    inferredMedia: effMedia,
+    inferredEffort: effEffort,
+    topicLabel,
     source,
   };
 }
@@ -3011,7 +3072,6 @@ export function getClubCommunityHub(ctx: StadiumActivitiesServerContext, teamId:
   if (!teamObj) return null;
 
   const baseDate = getEffectiveCommunityDate(ctx);
-  // Ensure rating and overdue promises are evaluated cleanly first
   const fanSummary = getClubFanRatingSummary(ctx, teamId);
 
   const clubActs: CommunityActivityRecord[] = (db.communityActivities || [])
@@ -3047,16 +3107,6 @@ export function getClubCommunityHub(ctx: StadiumActivitiesServerContext, teamId:
       age: p.age || null,
     }));
 
-  const scaleComp = String(teamObj.comp || "rpl").toLowerCase();
-  const catalog = COMMUNITY_ACTIVITY_CATALOG.map((it) => ({
-    ...it,
-    recommendedAidRub:
-      it.recommendedAidRub > 0
-        ? Math.round((it.recommendedAidRub * getCompScaleFactor(scaleComp, scaleComp)) / 1000) * 1000
-        : 0,
-  }));
-
-  const requests = generateCityRequestsForClub(ctx, teamObj, baseDate);
   const promises = (db.communityPromises || [])
     .filter((p: any) => p && p.teamId === teamId)
     .sort((a: any, b: any) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
@@ -3080,8 +3130,6 @@ export function getClubCommunityHub(ctx: StadiumActivitiesServerContext, teamId:
     maxAllowedDate: addDaysIso(baseDate, 7),
     minAllowedDate: addDaysIso(baseDate, -14),
     fanRating: fanSummary,
-    catalog,
-    requests,
     promises,
     pendingVisit,
     roster,
@@ -3099,18 +3147,18 @@ function finalizeCommunityVisitCommit(
     catItem: CommunityActivityCatalogItem;
     venueName: string;
     description: string;
+    userResolution?: string;
+    sceneText?: string;
     participants: CommunityActivityParticipant[];
     includeCoach: boolean;
     coachName: string;
-    mediaMode: CommunityMediaMode;
-    effortLevel: CommunityEffortLevel;
+    mediaMode?: CommunityMediaMode;
+    effortLevel?: CommunityEffortLevel;
     aidRub: number;
     requestId?: string | null;
     fulfillingPromise: CommunityPromiseRecord | null;
-    dilemmaEval?: CommunityDilemmaOptionEval | null;
-    dilemmaChoiceLabel?: string;
-    isPrTrap?: boolean;
-    prefersQuiet?: boolean;
+    newPromiseText?: string;
+    newPromiseDays?: number;
   }
 ) {
   return (async () => {
@@ -3122,18 +3170,16 @@ function finalizeCommunityVisitCommit(
       catItem,
       venueName,
       description,
+      userResolution = "",
+      sceneText = "",
       participants,
       includeCoach,
       coachName,
-      mediaMode,
-      effortLevel,
       aidRub,
       requestId,
       fulfillingPromise,
-      dilemmaEval,
-      dilemmaChoiceLabel,
-      isPrTrap,
-      prefersQuiet,
+      newPromiseText = "",
+      newPromiseDays = 14,
     } = params;
 
     const weekStart = addDaysIso(dateInfo.dateStr, -6);
@@ -3153,17 +3199,15 @@ function finalizeCommunityVisitCommit(
       dateInfo,
       venueName,
       description,
+      userResolution,
+      sceneText,
       participants,
       includeCoach,
       coachName,
       aidRub,
-      mediaMode,
-      effortLevel,
-      dilemmaEval,
-      dilemmaChoiceLabel,
-      isPrTrap,
-      prefersQuiet,
       fulfillingPromise,
+      newPromiseText,
+      newPromiseDays,
       recentSameWeekCount,
       isNewCause,
       prevDescriptions,
@@ -3180,16 +3224,20 @@ function finalizeCommunityVisitCommit(
       fulfillingPromise.fulfilledActivityId = actId;
       fulfillingPromise.fulfilledDate = dateInfo.dateStr;
       promiseFulfilled = fulfillingPromise;
-    } else if (dilemmaEval?.createPromiseText) {
+    }
+
+    const cleanPromise = String(newPromiseText || "").replace(/\s+/g, " ").trim().slice(0, 140);
+    if (cleanPromise.length >= 6) {
+      const pDays = clamp(Math.round(Number(newPromiseDays || 14)), 3, 30);
       const pRec: CommunityPromiseRecord = {
         id: ctx.uid(),
         teamId,
         venueName,
         categoryId: catItem.id,
-        categoryTitle: catItem.shortTitle,
-        title: dilemmaEval.createPromiseText,
+        categoryTitle: evalRes.topicLabel || catItem.shortTitle,
+        title: cleanPromise,
         createdDate: dateInfo.dateStr,
-        dueDate: addDaysIso(dateInfo.dateStr, dilemmaEval.promiseDays || 14),
+        dueDate: addDaysIso(dateInfo.dateStr, pDays),
         status: "active",
         penaltyPoints: 4.8,
         createdAt,
@@ -3199,9 +3247,10 @@ function finalizeCommunityVisitCommit(
       promiseCreated = pRec;
     }
 
-    const effMedia = dilemmaEval?.mediaOverride || mediaMode;
-    const effEffort = dilemmaEval?.effortOverride || effortLevel;
     const aidEur = rubToEur(aidRub);
+    const broughtPlayersOnSpot =
+      participants.length === 0 &&
+      /вызва[а-яё]*\s+игрок|привез[а-яё]*\s+состав|позва[а-яё]*\s+ребят\s+из\s+основ|подтяну[а-яё]*\s+футболист/i.test(userResolution);
 
     const record: CommunityActivityRecord = {
       id: actId,
@@ -3211,7 +3260,7 @@ function finalizeCommunityVisitCommit(
       promiseIdFulfilled: promiseFulfilled?.id || null,
       promiseIdCreated,
       categoryId: catItem.id,
-      categoryTitle: catItem.shortTitle,
+      categoryTitle: evalRes.topicLabel || catItem.shortTitle,
       icon: catItem.icon,
       activityDate: dateInfo.dateStr,
       weekdayIndex: dateInfo.weekdayIndex,
@@ -3222,18 +3271,19 @@ function finalizeCommunityVisitCommit(
       dayMultiplier: dateInfo.dayMultiplier,
       venueName,
       description,
+      userResolution: userResolution || undefined,
       participants:
-        dilemmaEval?.proxyFix && participants.length === 0
+        broughtPlayersOnSpot && participants.length === 0
           ? [{ id: "squad_urgent", name: "Игроки основы" }]
           : participants,
       includeCoach,
       coachName: includeCoach ? coachName : "",
-      mediaMode: effMedia,
-      effortLevel: effEffort,
+      mediaMode: evalRes.inferredMedia,
+      effortLevel: evalRes.inferredEffort,
       sincerityScore: evalRes.sincerityScore,
       sincerityTier: evalRes.sincerityTier,
       sinceritySummary: evalRes.sinceritySummary,
-      dilemmaChoiceLabel: dilemmaChoiceLabel || "",
+      dilemmaChoiceLabel: userResolution || "",
       aidRub,
       aidEur,
       deltaPoints: evalRes.deltaPoints,
@@ -3256,7 +3306,7 @@ function finalizeCommunityVisitCommit(
         amount: -aidEur,
         oldBudget: curBudget,
         newBudget,
-        description: `${catItem.icon} ${catItem.shortTitle} («${venueName}», ${dateInfo.weekdayShort} ${dateInfo.dateStr}): помощь/инвентарь ${fmtRub(aidRub)}`,
+        description: `${catItem.icon} ${record.categoryTitle} («${venueName}», ${dateInfo.weekdayShort} ${dateInfo.dateStr}): помощь/инвентарь ${fmtRub(aidRub)}`,
         date: dateInfo.dateStr,
         timestamp: createdAt,
         season: String(ctx.S()),
@@ -3283,10 +3333,6 @@ function validateAndBuildVisitInput(ctx: StadiumActivitiesServerContext, teamId:
   ensureStadiumActivitiesDb(db);
   const tObj = ctx.team(teamId);
   if (!tObj) return { ok: false as const, error: "Клуб не найден", status: 404 };
-
-  const categoryId = String(b.categoryId || "orphanage_visit") as CommunityCategoryId;
-  const catItem = COMMUNITY_ACTIVITY_CATALOG.find((x) => x.id === categoryId);
-  if (!catItem) return { ok: false as const, error: "Неизвестное направление общественной работы", status: 400 };
 
   const rawDate = String(b.activityDate || "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
@@ -3315,17 +3361,21 @@ function validateAndBuildVisitInput(ctx: StadiumActivitiesServerContext, teamId:
     };
   }
 
-  const venueName = String(b.venueName || "").replace(/\s+/g, " ").trim().slice(0, 120) || catItem.defaultVenueHint;
-  const description = String(b.description || "").replace(/\s+/g, " ").trim().slice(0, 320);
-  if (description.length < 10) {
-    return { ok: false as const, error: "Опишите своими словами, что именно команда сделает для людей (минимум 10 символов)", status: 400 };
+  const venueName = String(b.venueName || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  if (venueName.length < 2) {
+    return { ok: false as const, error: "Напишите, куда именно отправляется клуб (например, школа, двор или больница)", status: 400 };
   }
 
-  const mediaMode: CommunityMediaMode =
-    b.mediaMode === "pr_cameras" ? "pr_cameras" : b.mediaMode === "moderate" ? "moderate" : "quiet";
-  const effortLevel: CommunityEffortLevel =
-    b.effortLevel === "proxy" ? "proxy" : b.effortLevel === "brief" ? "brief" : "deep";
+  const description = String(b.description || "").replace(/\s+/g, " ").trim().slice(0, 420);
+  if (description.length < 12) {
+    return { ok: false as const, error: "Опишите своими словами, что именно и как сделает команда (минимум 12 символов)", status: 400 };
+  }
 
+  const catItem = b.categoryId
+    ? COMMUNITY_ACTIVITY_CATALOG.find((x) => x.id === String(b.categoryId)) || inferTopicFromText(venueName, description)
+    : inferTopicFromText(venueName, description);
+
+  const signals = analyzeFreeFormSignals(description, []);
   const aidRub = clamp(Math.round(Number(b.aidRub || 0)), 0, 1_000_000);
   const aidEur = rubToEur(aidRub);
   const curBudget = Math.round(Number(tObj.budget || 0));
@@ -3350,10 +3400,8 @@ function validateAndBuildVisitInput(ctx: StadiumActivitiesServerContext, teamId:
   const includeCoach = !!b.includeCoach;
   const coachName = String(tObj.coach?.name || "").trim();
 
-  const requestId = b.requestId ? String(b.requestId).trim() : null;
-  const reqMatch = requestId
-    ? generateCityRequestsForClub(ctx, tObj, baseDate).find((r) => r.id === requestId)
-    : null;
+  const plannedPromiseText = String(b.promiseText || "").replace(/\s+/g, " ").trim().slice(0, 140);
+  const plannedPromiseDays = clamp(Math.round(Number(b.promiseDays || 14)), 3, 30);
 
   const activePromises: CommunityPromiseRecord[] = (db.communityPromises || []).filter(
     (p: any) => p && p.teamId === teamId && p.status === "active"
@@ -3365,9 +3413,10 @@ function validateAndBuildVisitInput(ctx: StadiumActivitiesServerContext, teamId:
   if (!fulfillingPromise) {
     const vLow = venueName.toLowerCase();
     fulfillingPromise =
-      activePromises.find(
-        (p) => p.venueName.toLowerCase() === vLow || p.categoryId === catItem.id
-      ) || null;
+      activePromises.find((p) => {
+        const pv = p.venueName.toLowerCase();
+        return pv === vLow || (pv.length >= 4 && vLow.includes(pv)) || (vLow.length >= 4 && pv.includes(vLow));
+      }) || null;
   }
 
   return {
@@ -3380,13 +3429,12 @@ function validateAndBuildVisitInput(ctx: StadiumActivitiesServerContext, teamId:
     participants,
     includeCoach,
     coachName,
-    mediaMode,
-    effortLevel,
+    mediaMode: signals.inferredMedia,
+    effortLevel: signals.inferredEffort,
     aidRub,
     aidEur,
-    requestId: reqMatch?.id || null,
-    isPrTrap: !!reqMatch?.isPrTrap,
-    prefersQuiet: !!reqMatch?.prefersQuiet,
+    plannedPromiseText,
+    plannedPromiseDays,
     fulfillingPromise,
   };
 }
@@ -3421,44 +3469,38 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
     }
   });
 
-  // Step 1 of interactive visit: Prepare & depart -> spawns live human dilemma at venue
-  app.post("/api/club/community/start", ctx.needClub, (req: any, res: Response) => {
+  // Step 1 of interactive visit: User's free-form plan -> spawns live dynamic scene at venue
+  app.post("/api/club/community/start", ctx.needClub, async (req: any, res: Response) => {
     try {
       const v = validateAndBuildVisitInput(ctx, req.tid, req.body || {});
       if (!v.ok) return ctx.fail(res, v.error, v.status);
 
       const db = ctx.getDb();
-      const recentSameVenueCount = (db.communityActivities || []).filter(
-        (a: any) =>
-          a &&
-          a.teamId === req.tid &&
-          String(a.venueName || "").toLowerCase() === v.venueName.toLowerCase()
-      ).length;
+      const prevDescriptions: string[] = (db.communityActivities || [])
+        .filter((a: any) => a && a.teamId === req.tid)
+        .slice(0, 6)
+        .map((a: any) => String(a.description || ""));
 
-      const scenario = buildVisitDilemmaScenario({
+      const scenario = await buildFreeFormVisitScene(ctx, {
         teamObj: v.tObj,
         catItem: v.catItem,
         dateInfo: v.dateInfo,
         venueName: v.venueName,
+        description: v.description,
         participants: v.participants,
         includeCoach: v.includeCoach,
-        mediaMode: v.mediaMode,
-        effortLevel: v.effortLevel,
         aidRub: v.aidRub,
-        isPrTrap: v.isPrTrap,
-        prefersQuiet: v.prefersQuiet,
         fulfillingPromise: v.fulfillingPromise,
-        recentSameVenueCount,
+        plannedPromiseText: v.plannedPromiseText,
+        prevDescriptions,
       });
 
       const pending: CommunityPendingVisitRecord = {
         id: ctx.uid(),
         teamId: req.tid,
         season: String(ctx.S()),
-        requestId: v.requestId,
+        requestId: null,
         promiseIdToFulfill: v.fulfillingPromise?.id || null,
-        isPrTrap: v.isPrTrap,
-        prefersQuiet: v.prefersQuiet,
         categoryId: v.catItem.id,
         categoryTitle: v.catItem.shortTitle,
         icon: v.catItem.icon,
@@ -3478,10 +3520,14 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
         effortLevel: v.effortLevel,
         aidRub: v.aidRub,
         aidEur: v.aidEur,
+        plannedPromiseText: v.plannedPromiseText,
+        plannedPromiseDays: v.plannedPromiseDays,
         dilemmaKind: scenario.dilemmaKind,
         sceneTitle: scenario.sceneTitle,
         sceneText: scenario.sceneText,
-        options: scenario.options,
+        scenePromptHint: scenario.scenePromptHint,
+        sceneSource: scenario.source,
+        options: [],
         createdAt: new Date().toISOString(),
       };
 
@@ -3498,7 +3544,7 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
     }
   });
 
-  // Cancel / re-plan an unresolved visit dilemma
+  // Cancel / re-plan an unresolved visit
   app.post("/api/club/community/cancel", ctx.needClub, (req: any, res: Response) => {
     try {
       const db = ctx.getDb();
@@ -3513,7 +3559,7 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
     }
   });
 
-  // Step 2 of interactive visit: Resolve the live on-site dilemma -> calculate sincerity & commit!
+  // Step 2 of interactive visit: User writes own free-form resolution -> evaluate sincerity & commit!
   app.post("/api/club/community/resolve", ctx.needClub, async (req: any, res: Response) => {
     try {
       const b = req.body || {};
@@ -3527,25 +3573,38 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
       const tObj = ctx.team(req.tid);
       if (!tObj) return ctx.fail(res, "Клуб не найден", 404);
 
-      const catItem = COMMUNITY_ACTIVITY_CATALOG.find((x) => x.id === pending.categoryId) || COMMUNITY_ACTIVITY_CATALOG[0];
-      const opt = pending.options.find((o) => o.id === String(b.choiceId || "")) || pending.options[0];
-      if (!opt) return ctx.fail(res, "Выберите вариант поведения на месте", 400);
+      const userResolution = String(b.userResolution || "").replace(/\s+/g, " ").trim().slice(0, 420);
+      if (userResolution.length < 8) {
+        return ctx.fail(res, "Напишите своими словами, как именно клуб поведёт себя на месте (минимум 8 символов)", 400);
+      }
 
-      const totalAidRub = clamp(Number(pending.aidRub || 0) + Number(opt.extraAidRub || 0), 0, 1_500_000);
+      const extraAidRub = clamp(Math.round(Number(b.extraAidRub || 0)), 0, 1_000_000);
+      const totalAidRub = clamp(Number(pending.aidRub || 0) + extraAidRub, 0, 1_500_000);
       const totalAidEur = rubToEur(totalAidRub);
       const curBudget = Math.round(Number(tObj.budget || 0));
       if (totalAidEur > 0 && totalAidEur > Math.max(0, curBudget) + 25_000) {
         return ctx.fail(
           res,
-          `Недостаточно бюджета клуба для выбранного варианта помощи (нужно ≈ €${fmtNumRu(totalAidEur)}, доступно €${fmtNumRu(curBudget)})`,
+          `Недостаточно бюджета клуба для указанных трат (нужно ≈ €${fmtNumRu(totalAidEur)}, доступно €${fmtNumRu(curBudget)})`,
           400
         );
       }
 
+      const catItem = inferTopicFromText(pending.venueName, pending.description, userResolution);
       const dateInfo = classifyCommunityDate(ctx, req.tid, pending.activityDate);
       const fulfillingPromise: CommunityPromiseRecord | null = pending.promiseIdToFulfill
         ? (db.communityPromises || []).find((p: any) => p && p.id === pending.promiseIdToFulfill && p.status === "active") || null
         : null;
+
+      const newPromiseText = String(b.promiseText !== undefined ? b.promiseText : pending.plannedPromiseText || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 140);
+      const newPromiseDays = clamp(
+        Math.round(Number(b.promiseDays !== undefined ? b.promiseDays : pending.plannedPromiseDays || 14)),
+        3,
+        30
+      );
 
       const committed = await finalizeCommunityVisitCommit(ctx, {
         tObj,
@@ -3554,18 +3613,18 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
         catItem,
         venueName: pending.venueName,
         description: pending.description,
+        userResolution,
+        sceneText: pending.sceneText,
         participants: pending.participants,
         includeCoach: pending.includeCoach,
         coachName: pending.coachName,
         mediaMode: pending.mediaMode,
         effortLevel: pending.effortLevel,
         aidRub: totalAidRub,
-        requestId: pending.requestId,
+        requestId: null,
         fulfillingPromise,
-        dilemmaEval: opt._eval,
-        dilemmaChoiceLabel: opt.label,
-        isPrTrap: pending.isPrTrap,
-        prefersQuiet: pending.prefersQuiet,
+        newPromiseText,
+        newPromiseDays,
       });
 
       res.json({
@@ -3580,12 +3639,14 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
     }
   });
 
-  // Direct single-step fallback endpoint (kept compatible, routed through same sincerity engine)
+  // Direct single-step endpoint (compatible with free-form inputs)
   app.post("/api/club/community/activity", ctx.needClub, async (req: any, res: Response) => {
     try {
-      const v = validateAndBuildVisitInput(ctx, req.tid, req.body || {});
+      const b = req.body || {};
+      const v = validateAndBuildVisitInput(ctx, req.tid, b);
       if (!v.ok) return ctx.fail(res, v.error, v.status);
 
+      const userResolution = String(b.userResolution || "").replace(/\s+/g, " ").trim().slice(0, 420);
       const committed = await finalizeCommunityVisitCommit(ctx, {
         tObj: v.tObj,
         teamId: req.tid,
@@ -3593,21 +3654,24 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
         catItem: v.catItem,
         venueName: v.venueName,
         description: v.description,
+        userResolution,
         participants: v.participants,
         includeCoach: v.includeCoach,
         coachName: v.coachName,
         mediaMode: v.mediaMode,
         effortLevel: v.effortLevel,
         aidRub: v.aidRub,
-        requestId: v.requestId,
+        requestId: null,
         fulfillingPromise: v.fulfillingPromise,
-        isPrTrap: v.isPrTrap,
-        prefersQuiet: v.prefersQuiet,
+        newPromiseText: v.plannedPromiseText,
+        newPromiseDays: v.plannedPromiseDays,
       });
 
       res.json({
         ok: 1,
         activity: committed.activity,
+        promiseCreated: committed.promiseCreated,
+        promiseFulfilled: committed.promiseFulfilled,
         hub: getClubCommunityHub(ctx, req.tid),
       });
     } catch (err: any) {

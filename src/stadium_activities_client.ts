@@ -144,15 +144,6 @@ function ensureStadiumActStyles() {
     .sa-act-item.highlight{border-color:#16a34a;background:#f7fef9}
     .sa-act-item.bad{border-color:#fca5a5;background:#fef2f2}
     .sa-pr-detail-row td{background:#f8fbf9;padding:12px 14px;border-bottom:1px solid var(--line)}
-    .sa-req-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-    @media(max-width:740px){.sa-req-grid{grid-template-columns:1fr}}
-    .sa-req-card{
-      text-align:left;border:1px solid var(--line);background:#fff;border-radius:10px;padding:11px 13px;
-      cursor:pointer;display:flex;flex-direction:column;gap:5px;transition:border-color .14s,background .14s;
-    }
-    .sa-req-card:hover{border-color:#195238;background:#f8fcf9}
-    .sa-req-card.on{border-color:#0d2f21;background:#eef7f1;box-shadow:inset 0 0 0 1px #0d2f21}
-    .sa-req-card.done{opacity:.65;background:#f8fafc;cursor:default}
     .sa-badge-sin{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px;white-space:nowrap}
     .sa-sin-heartfelt{background:#dcfce7;color:#14532d;border:1px solid #86efac}
     .sa-sin-ordinary{background:#f1f5f9;color:#334155;border:1px solid #cbd5e1}
@@ -162,12 +153,6 @@ function ensureStadiumActStyles() {
       background:#ffffff;border:1px solid #195238;border-radius:12px;padding:18px 20px;
       display:flex;flex-direction:column;gap:14px;
     }
-    .sa-choice-list{display:flex;flex-direction:column;gap:9px}
-    .sa-choice-btn{
-      text-align:left;border:1px solid var(--line);background:#f8fbf9;border-radius:10px;padding:12px 14px;
-      cursor:pointer;transition:border-color .14s,background .14s;display:flex;flex-direction:column;gap:3px;width:100%;
-    }
-    .sa-choice-btn:hover{border-color:#0d2f21;background:#eef7f1}
     .sa-promise-row{
       display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;
       padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#fff;
@@ -179,6 +164,12 @@ function ensureStadiumActStyles() {
     .sa-outcome-box{
       border-radius:11px;padding:14px 16px;display:flex;flex-direction:column;gap:8px;
     }
+    .sa-field-lbl{font-size:12.5px;font-weight:700;color:var(--deep);display:block;margin-bottom:5px}
+    .sa-textarea{
+      width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;
+      font-family:inherit;font-size:13.5px;line-height:1.45;color:var(--ink);background:#fff;resize:vertical;
+    }
+    .sa-textarea:focus{outline:none;border-color:#0d2f21;box-shadow:0 0 0 2px rgba(13,47,33,.08)}
   `;
 }
 
@@ -190,32 +181,38 @@ let PR_EXPANDED_TID = "";
 
 const COMM_DRAFT: {
   teamId: string;
-  requestId: string | null;
   promiseIdToFulfill: string | null;
-  categoryId: string;
   activityDate: string;
   venueName: string;
   description: string;
   playerIds: string[];
   includeCoach: boolean;
-  mediaMode: "quiet" | "moderate" | "pr_cameras";
-  effortLevel: "deep" | "brief" | "proxy";
   aidRub: number;
+  promiseText: string;
+  promiseDays: number;
+  resolveVisitId: string;
+  resolveText: string;
+  resolveExtraAidRub: number;
+  resolvePromiseText: string;
+  resolvePromiseDays: number;
   lastCreatedId: string;
   lastOutcome: { activity: any; promiseCreated?: any; promiseFulfilled?: any } | null;
 } = {
   teamId: "",
-  requestId: null,
   promiseIdToFulfill: null,
-  categoryId: "orphanage_visit",
   activityDate: "",
   venueName: "",
   description: "",
   playerIds: [],
   includeCoach: true,
-  mediaMode: "quiet",
-  effortLevel: "deep",
   aidRub: 0,
+  promiseText: "",
+  promiseDays: 14,
+  resolveVisitId: "",
+  resolveText: "",
+  resolveExtraAidRub: 0,
+  resolvePromiseText: "",
+  resolvePromiseDays: 14,
   lastCreatedId: "",
   lastOutcome: null,
 };
@@ -427,7 +424,7 @@ async function renderClubCommunityTab(
     return;
   }
 
-  container.innerHTML = `<div class="panel"><div class="empty">Загрузка обращений города и Народного рейтинга…</div></div>`;
+  container.innerHTML = `<div class="panel"><div class="empty">Загрузка Народного рейтинга и хроники клуба…</div></div>`;
   let hub: any;
   try {
     hub = await api(`/club/community-hub?teamId=${encodeURIComponent(tid)}`);
@@ -437,11 +434,9 @@ async function renderClubCommunityTab(
   }
   if (!container.isConnected) return;
 
-  const catalog: any[] = hub.catalog || [];
   const roster: any[] = hub.roster || [];
   const suggestedDates: any[] = hub.suggestedDates || [];
   const activities: any[] = hub.activities || [];
-  const requests: any[] = hub.requests || [];
   const promises: any[] = hub.promises || [];
   const activePromises = promises.filter((p) => p.status === "active");
   const brokenPromises = promises.filter((p) => p.status === "broken");
@@ -453,36 +448,56 @@ async function renderClubCommunityTab(
 
   if (COMM_DRAFT.teamId !== tid) {
     COMM_DRAFT.teamId = tid;
-    const firstReq = requests.find((r) => !r.completed && !r.isPrTrap) || requests.find((r) => !r.completed) || null;
-    COMM_DRAFT.requestId = firstReq ? firstReq.id : null;
     COMM_DRAFT.promiseIdToFulfill = null;
-    COMM_DRAFT.categoryId = firstReq?.categoryId || catalog[0]?.id || "orphanage_visit";
     const bestWeekday =
       suggestedDates.find((d) => d.dayKind === "ordinary_weekday" && !d.alreadyLogged) ||
       suggestedDates.find((d) => !d.alreadyLogged) ||
       suggestedDates[0];
     COMM_DRAFT.activityDate = bestWeekday?.dateStr || hub.currentGameDate || new Date().toISOString().slice(0, 10);
-    COMM_DRAFT.venueName = firstReq?.venueName || catalog[0]?.defaultVenueHint || "";
+    COMM_DRAFT.venueName = "";
     COMM_DRAFT.description = "";
     COMM_DRAFT.playerIds = roster.slice(0, 2).map((p) => p.id);
     COMM_DRAFT.includeCoach = !!hub.coachName;
-    COMM_DRAFT.mediaMode = "quiet";
-    COMM_DRAFT.effortLevel = "deep";
     COMM_DRAFT.aidRub = 0;
+    COMM_DRAFT.promiseText = "";
+    COMM_DRAFT.promiseDays = 14;
+    COMM_DRAFT.resolveVisitId = "";
+    COMM_DRAFT.resolveText = "";
+    COMM_DRAFT.resolveExtraAidRub = 0;
+    COMM_DRAFT.resolvePromiseText = "";
+    COMM_DRAFT.resolvePromiseDays = 14;
     COMM_DRAFT.lastOutcome = null;
   }
 
+  const syncPendingVisitDraft = () => {
+    if (pendingVisit && COMM_DRAFT.resolveVisitId !== pendingVisit.id) {
+      COMM_DRAFT.resolveVisitId = pendingVisit.id;
+      COMM_DRAFT.resolveText = "";
+      COMM_DRAFT.resolveExtraAidRub = 0;
+      COMM_DRAFT.resolvePromiseText = pendingVisit.plannedPromiseText || "";
+      COMM_DRAFT.resolvePromiseDays = Number(pendingVisit.plannedPromiseDays || 14);
+    } else if (!pendingVisit && COMM_DRAFT.resolveVisitId) {
+      COMM_DRAFT.resolveVisitId = "";
+      COMM_DRAFT.resolveText = "";
+      COMM_DRAFT.resolveExtraAidRub = 0;
+      COMM_DRAFT.resolvePromiseText = "";
+      COMM_DRAFT.resolvePromiseDays = 14;
+    }
+  };
+
   const paintAll = () => {
-    const selectedCat = catalog.find((c) => c.id === COMM_DRAFT.categoryId) || catalog[0] || {};
-    const selectedReq = COMM_DRAFT.requestId ? requests.find((r) => r.id === COMM_DRAFT.requestId) : null;
+    syncPendingVisitDraft();
     const matchedPromise =
       (COMM_DRAFT.promiseIdToFulfill && activePromises.find((p) => p.id === COMM_DRAFT.promiseIdToFulfill)) ||
-      activePromises.find(
-        (p) =>
-          p.venueName?.toLowerCase() === COMM_DRAFT.venueName.trim().toLowerCase() ||
-          p.categoryId === COMM_DRAFT.categoryId
-      ) ||
+      (COMM_DRAFT.venueName.trim().length >= 3
+        ? activePromises.find((p) => {
+            const pv = String(p.venueName || "").toLowerCase();
+            const cv = COMM_DRAFT.venueName.trim().toLowerCase();
+            return pv === cv || pv.includes(cv) || cv.includes(pv);
+          })
+        : null) ||
       null;
+
     const dateStatus = classifyClientDatePreview(COMM_DRAFT.activityDate, suggestedDates);
     const aidEur = Math.round(Number(COMM_DRAFT.aidRub || 0) / Number(hub.rubPerEur || 105));
     const weekdayBtns = suggestedDates
@@ -513,7 +528,7 @@ async function renderClubCommunityTab(
             <div style="font-size:11px;letter-spacing:.4px;color:#f0c419;font-weight:700">Работа с обществом вне поля</div>
             <h2 style="margin:4px 0 6px;color:#fff;font-size:20px;text-wrap:balance">${saEsc(hub.teamName)} · Народный рейтинг клуба</h2>
             <div style="font-size:13px;color:#d6e8dc;line-height:1.5;max-width:720px">
-              Люди и дети сразу отличают искренний приезд в обычные будни от показухи с камерами. Если забывать про город или срывать данные обещания — рейтинг падает.
+              Никаких шаблонов и подсказок: вы сами решаете, куда поехать, кого взять, как говорить с людьми и что сделать. Искреннее дело в будни поднимает уважение города, а показуха, срыв обещаний и простой тянут рейтинг вниз.
             </div>
             <div style="margin-top:11px;display:flex;gap:8px;flex-wrap:wrap">
               <a href="#/peoples-rating" class="btn sm" style="background:#f0c419;color:#0d2f21;font-weight:800;text-decoration:none;white-space:nowrap">Таблица Народного рейтинга</a>
@@ -558,7 +573,7 @@ async function renderClubCommunityTab(
                 <b>Итог выезда: ${saEsc(outAct.venueName)}</b>
                 <span class="sa-badge-sin ${outMeta?.cls}">${saEsc(outMeta?.label)} (${outAct.sincerityScore}%)</span>
                 ${out?.promiseFulfilled ? `<span class="sa-badge-sin sa-sin-heartfelt">Сдержали слово!</span>` : ""}
-                ${out?.promiseCreated ? `<span class="sa-badge-sin sa-sin-formal">Дано обещание на 14 дн.</span>` : ""}
+                ${out?.promiseCreated ? `<span class="sa-badge-sin sa-sin-formal">Взято обещание: ${saEsc(out.promiseCreated.title)}</span>` : ""}
               </div>
               <div class="row" style="gap:10px;align-items:center">
                 <b class="sa-num" style="font-size:16px;color:${deltaColor(outAct.deltaPoints)}">${fmtSignedDelta(outAct.deltaPoints)} к рейтингу</b>
@@ -600,30 +615,38 @@ async function renderClubCommunityTab(
                 <div class="small" style="font-weight:700;color:#15803d">На месте · ${saEsc(pendingVisit.weekdayLabel)}, ${formatDateRuShort(pendingVisit.activityDate)} · ${saEsc(pendingVisit.venueName)}</div>
                 <h3 style="margin:3px 0 0;font-size:18px;color:var(--deep)">${saEsc(pendingVisit.sceneTitle)}</h3>
               </div>
-              <button type="button" class="btn alt sm" id="comm_cancel_pending" style="white-space:nowrap">Вернуться к плану</button>
+              <button type="button" class="btn alt sm" id="comm_cancel_pending" style="white-space:nowrap">Передумать и вернуться к замыслу</button>
             </div>
             <div style="font-size:14px;line-height:1.55;color:var(--ink);background:#f8fbf9;border:1px solid var(--line);border-radius:9px;padding:12px 14px">
               ${saEsc(pendingVisit.sceneText)}
             </div>
-            <div class="small muted">
-              От состава: ${pendingVisit.participants?.length ? saEsc(pendingVisit.participants.map((p: any) => p.name).join(", ")) : "без игроков"}${pendingVisit.includeCoach && pendingVisit.coachName ? `, гл. тренер ${saEsc(pendingVisit.coachName)}` : ""} · План: ${pendingVisit.mediaMode === "quiet" ? "без камер" : pendingVisit.mediaMode === "pr_cameras" ? "с прессой и камерами" : "скромно"}
+            <div class="small muted" style="line-height:1.45">
+              <b>Ваш замысел:</b> «${saEsc(pendingVisit.description)}» ·
+              <b>От клуба:</b> ${pendingVisit.participants?.length ? saEsc(pendingVisit.participants.map((p: any) => p.name).join(", ")) : "без заявленных игроков"}${pendingVisit.includeCoach && pendingVisit.coachName ? `, гл. тренер ${saEsc(pendingVisit.coachName)}` : ""}${pendingVisit.aidRub > 0 ? ` · Траты: ${saRub(pendingVisit.aidRub)}` : ""}
             </div>
             <div>
-              <div style="font-weight:800;font-size:13px;color:var(--deep);margin-bottom:8px">Как поступит клуб прямо сейчас:</div>
-              <div class="sa-choice-list">
-                ${(pendingVisit.options || []).map((opt: any, i: number) => `
-                  <button type="button" class="sa-choice-btn" data-comm-choice="${saEsc(opt.id)}">
-                    <div class="row sp" style="gap:8px;flex-wrap:wrap">
-                      <span style="font-weight:800;font-size:14px;color:var(--deep)">${i + 1}. ${saEsc(opt.label)}</span>
-                      <div style="display:flex;gap:6px;flex-wrap:wrap">
-                        ${opt.extraAidRub > 0 ? `<span class="sa-badge-sin sa-sin-ordinary">+${saRub(opt.extraAidRub)}</span>` : ""}
-                        ${opt.promiseText ? `<span class="sa-badge-sin sa-sin-formal">Обещание на 14 дн.</span>` : ""}
-                      </div>
-                    </div>
-                    <div class="small muted" style="line-height:1.4">${saEsc(opt.subtext)}</div>
-                  </button>
-                `).join("")}
+              <label class="sa-field-lbl" for="comm_resolve_text">Как ответите людям и что именно сделаете прямо сейчас?</label>
+              <textarea id="comm_resolve_text" class="sa-textarea" rows="3" maxlength="420" placeholder="${saEsc(pendingVisit.scenePromptHint || "Напишите своими словами — вы можете остаться без камер, помочь руками, по-человечески поговорить или наоборот свернуть визит…")}">${saEsc(COMM_DRAFT.resolveText)}</textarea>
+              <div class="small muted" style="margin-top:4px">${saEsc(pendingVisit.scenePromptHint || "От ваших реальных действий и тона на месте зависит искренность и реакция людей.")}</div>
+            </div>
+            <div class="sa-opt-grid">
+              <div>
+                <label class="sa-field-lbl" for="comm_resolve_aid">Дополнительные траты прямо на месте (₽, необязательно)</label>
+                <input id="comm_resolve_aid" type="number" min="0" max="1000000" step="1000" value="${Number(COMM_DRAFT.resolveExtraAidRub || 0)}" style="width:100%" class="sa-num">
               </div>
+              <div>
+                <label class="sa-field-lbl" for="comm_resolve_promise">Если даёте обещание на будущее (необязательно)</label>
+                <div style="display:flex;gap:6px">
+                  <input id="comm_resolve_promise" type="text" maxlength="140" value="${saEsc(COMM_DRAFT.resolvePromiseText)}" placeholder="Например: вернёмся через 2 недели с мячами" style="flex:1;min-width:0">
+                  <select id="comm_resolve_promise_days" style="width:92px" class="sa-num">
+                    ${[7, 14, 21, 30].map((d) => `<option value="${d}" ${Number(COMM_DRAFT.resolvePromiseDays) === d ? "selected" : ""}>${d} дн.</option>`).join("")}
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="row sp" style="gap:10px;flex-wrap:wrap">
+              <span class="small muted">Нет готовых кнопок A/B/C — всё решает ваше слово и поступок.</span>
+              <button type="button" class="btn" id="comm_resolve_btn" style="padding:10px 18px;font-weight:700;white-space:nowrap">Завершить выезд и узнать отклик →</button>
             </div>
           </div>
         ` : `
@@ -634,15 +657,18 @@ async function renderClubCommunityTab(
                 <span class="small muted">Дал слово — сдержи до срока, иначе потеряешь уважение</span>
               </div>
               <div style="display:flex;flex-direction:column;gap:8px">
-                ${activePromises.map((p) => `
-                  <div class="sa-promise-row">
-                    <div>
-                      <div style="font-weight:800;font-size:13.5px;color:var(--deep)">🤝 ${saEsc(p.title)}</div>
-                      <div class="small muted sa-num">Место: ${saEsc(p.venueName)} · Срок до ${formatDateRuShort(p.dueDate)} (${p.daysLeft >= 0 ? `осталось ${p.daysLeft} дн.` : "истекает"})</div>
+                ${activePromises.map((p) => {
+                  const isMarked = COMM_DRAFT.promiseIdToFulfill === p.id;
+                  return `
+                    <div class="sa-promise-row" style="${isMarked ? "border-color:#15803d;background:#f0fdf4" : ""}">
+                      <div>
+                        <div style="font-weight:800;font-size:13.5px;color:var(--deep)">🤝 ${saEsc(p.title)}</div>
+                        <div class="small muted sa-num">Место: ${saEsc(p.venueName)} · Срок до ${formatDateRuShort(p.dueDate)} (${p.daysLeft >= 0 ? `осталось ${p.daysLeft} дн.` : "истекает"})</div>
+                      </div>
+                      <button type="button" class="btn sm ${isMarked ? "alt" : ""}" data-fulfill-promise="${saEsc(p.id)}" style="white-space:nowrap">${isMarked ? "Выбрано ✓" : "Выполнить это обещание →"}</button>
                     </div>
-                    <button type="button" class="btn sm" data-fulfill-promise="${saEsc(p.id)}" style="white-space:nowrap">Выполнить обещание →</button>
-                  </div>
-                `).join("")}
+                  `;
+                }).join("")}
                 ${brokenPromises.slice(0, 3).map((p) => `
                   <div class="sa-promise-row" style="background:#fef2f2;border-color:#fca5a5">
                     <div>
@@ -655,100 +681,29 @@ async function renderClubCommunityTab(
             </div>
           ` : ""}
 
-          <div class="sa-section">
-            <div class="sa-sec-hdr">
-              <span>1. Обращения города и поводы для выезда</span>
-              <button type="button" class="sa-preset-btn ${!COMM_DRAFT.requestId ? "on" : ""}" id="comm_custom_mode_btn">Своя инициатива ✍️</button>
-            </div>
-            <div class="sa-req-grid">
-              ${requests.map((r) => {
-                const isSel = COMM_DRAFT.requestId === r.id;
-                return `
-                  <button type="button" class="sa-req-card ${isSel ? "on" : ""} ${r.completed ? "done" : ""}" data-comm-req="${saEsc(r.id)}" ${r.completed ? "disabled" : ""}>
-                    <div class="row sp" style="gap:6px;width:100%">
-                      <span style="font-weight:800;font-size:13.5px;color:var(--deep)">${saEsc(r.title)}</span>
-                      <span class="sa-badge-sin ${r.completed ? "sa-sin-heartfelt" : r.isPrTrap ? "sa-sin-formal" : "sa-sin-ordinary"}">${r.completed ? "Сделано ✓" : saEsc(r.urgencyLabel)}</span>
-                    </div>
-                    <div class="small" style="font-weight:600;color:#334155">${saEsc(r.requester)} · ${saEsc(r.venueName)}</div>
-                    <div class="small muted" style="line-height:1.4">${saEsc(r.story)}</div>
-                  </button>
-                `;
-              }).join("")}
-            </div>
-          </div>
-
           <div class="sa-grid-2">
             <div style="display:flex;flex-direction:column;gap:12px">
-              ${!COMM_DRAFT.requestId ? `
-                <div class="sa-section">
-                  <div class="sa-sec-hdr">
-                    <span>Направление инициативы</span>
-                    <span class="small muted">Вне стадиона и трибун</span>
-                  </div>
-                  <div class="sa-cat-grid">
-                    ${catalog.map((it) => {
-                      const on = it.id === COMM_DRAFT.categoryId;
-                      return `
-                        <button type="button" class="sa-chk-card ${on ? "on" : ""}" data-comm-cat="${saEsc(it.id)}">
-                          <div style="font-size:18px;line-height:1.1">${it.icon}</div>
-                          <div style="min-width:0;flex:1">
-                            <div style="font-weight:700;font-size:12.5px;color:var(--deep)">${saEsc(it.shortTitle)}</div>
-                          </div>
-                        </button>
-                      `;
-                    }).join("")}
-                  </div>
-                </div>
-              ` : `
-                <div class="sa-section" style="background:#f8fbf9">
-                  <div class="row sp" style="gap:8px;flex-wrap:wrap">
-                    <div>
-                      <div class="small muted">Выбран отклик на обращение:</div>
-                      <b style="color:var(--deep)">${selectedCat.icon || "🤝"} ${saEsc(selectedReq?.title || selectedCat.title)}</b>
-                    </div>
-                    <button type="button" class="btn alt sm" id="comm_clear_req" style="white-space:nowrap">Сменить на своё дело</button>
-                  </div>
-                </div>
-              `}
-
               <div class="sa-section">
                 <div class="sa-sec-hdr">
-                  <span>2. Огласка и личное участие (искренность)</span>
-                  <span class="small muted">Главнее любых денег</span>
+                  <span>1. Ваш замысел выезда</span>
+                  <span class="small muted">Свободное действие без готовых шаблонов</span>
                 </div>
-                <div style="display:flex;flex-direction:column;gap:10px">
+                ${matchedPromise ? `
+                  <div class="sa-rule-box" style="background:#f0fdf4;border-color:#86efac;color:#14532d;margin:0 0 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                    <span>🤝 Этот выезд закроет ваше обещание: <b>${saEsc(matchedPromise.title)}</b></span>
+                    ${COMM_DRAFT.promiseIdToFulfill === matchedPromise.id ? `<button type="button" class="btn alt sm" id="comm_unpin_promise" style="white-space:nowrap">Открепить</button>` : ""}
+                  </div>
+                ` : ""}
+                <div style="display:flex;flex-direction:column;gap:11px">
                   <div>
-                    <div class="small" style="font-weight:700;margin-bottom:5px">Как проводим визит (камеры vs по-человечески):</div>
-                    <div style="display:flex;flex-direction:column;gap:6px">
-                      ${[
-                        ["quiet", "🤍 Тихо, без камер и пресс-службы", "Приехали по-человечески без отчётов и логотипов — люди ценят это выше всего."],
-                        ["moderate", "📱 Скромная заметка по факту", "Спокойно рассказали о встрече без баннеров, показухи и рекламного шума."],
-                        ["pr_cameras", "📸 С прессой, камерами и фотоотчётом", "Оператор, вспышки и брендированный фон — люди сразу чувствуют пиар и холодность."],
-                      ].map(([val, t, sub]) => `
-                        <button type="button" class="sa-chk-card ${COMM_DRAFT.mediaMode === val ? "on" : ""}" data-comm-media="${val}">
-                          <div style="flex:1">
-                            <div style="font-weight:700;font-size:13px;color:var(--deep)">${t}</div>
-                            <div class="small muted" style="margin-top:1px">${sub}</div>
-                          </div>
-                        </button>
-                      `).join("")}
-                    </div>
+                    <label class="sa-field-lbl" for="comm_venue">Куда отправляется клуб?</label>
+                    <input id="comm_venue" value="${saEsc(COMM_DRAFT.venueName)}" placeholder="Например: Детский дом №3, дворовая коробка на Северной, городская больница, приют…" maxlength="120" style="width:100%">
                   </div>
                   <div>
-                    <div class="small" style="font-weight:700;margin-bottom:5px">Сколько души и времени вкладывает команда:</div>
-                    <div class="sa-opt-grid">
-                      ${[
-                        ["deep", "⚽ Живое участие 2–3 часа", "Полноценная игра, помощь руками и разговор."],
-                        ["brief", "⏱ Короткий заезд (20 мин)", "Быстрые автографы на ходу — эффект скромный."],
-                        ["proxy", "📦 Передать через охрану", "Прислать вещи без личного времени команды."],
-                      ].map(([val, t, sub]) => `
-                        <button type="button" class="sa-chk-card ${COMM_DRAFT.effortLevel === val ? "on" : ""}" data-comm-effort="${val}">
-                          <div style="flex:1">
-                            <div style="font-weight:700;font-size:12.5px;color:var(--deep)">${t}</div>
-                            <div class="small muted">${sub}</div>
-                          </div>
-                        </button>
-                      `).join("")}
+                    <label class="sa-field-lbl" for="comm_desc">Что и как именно решите сделать?</label>
+                    <textarea id="comm_desc" class="sa-textarea" rows="4" maxlength="420" placeholder="Напишите по-своему: чем поможете, как проведёте время с людьми, поедут ли камеры или всё пройдёт тихо по-человечески…">${saEsc(COMM_DRAFT.description)}</textarea>
+                    <div class="small muted" style="margin-top:4px">
+                      Люди ценят живое время в обычные будни, уважение и личное участие — откупиться деньгами или приехать ради фотосессии не выйдет.
                     </div>
                   </div>
                 </div>
@@ -756,7 +711,7 @@ async function renderClubCommunityTab(
 
               <div class="sa-section">
                 <div class="sa-sec-hdr">
-                  <span>3. День выезда (обычные будни вне матча)</span>
+                  <span>2. День в календаре (будни vs день матча)</span>
                   <span class="small muted sa-num">Игровая дата: ${formatDateRuShort(hub.currentGameDate)}</span>
                 </div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
@@ -772,7 +727,7 @@ async function renderClubCommunityTab(
                 </div>
                 <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
                   <div>
-                    <label class="small muted" style="display:block;margin-bottom:3px">Дата (${formatDateRuShort(hub.minAllowedDate)} — ${formatDateRuShort(hub.maxAllowedDate)}):</label>
+                    <label class="small muted" style="display:block;margin-bottom:3px">Любая дата (${formatDateRuShort(hub.minAllowedDate)} — ${formatDateRuShort(hub.maxAllowedDate)}):</label>
                     <input id="comm_date_inp" type="date" min="${saEsc(hub.minAllowedDate)}" max="${saEsc(hub.maxAllowedDate)}" value="${saEsc(COMM_DRAFT.activityDate)}" class="sa-num">
                   </div>
                   <div style="flex:1;min-width:220px;padding:9px 11px;border-radius:8px;font-size:12.5px;background:${statusTone.bg};border:1px solid ${statusTone.border};color:${statusTone.color}">
@@ -783,25 +738,17 @@ async function renderClubCommunityTab(
 
               <div class="sa-section">
                 <div class="sa-sec-hdr">
-                  <span>4. Кто поедет и что сделаете</span>
+                  <span>3. Состав, траты и слово людям (по желанию)</span>
                   <span class="small muted sa-num">Игроков: ${COMM_DRAFT.playerIds.length}/5</span>
                 </div>
-                <div style="display:flex;flex-direction:column;gap:10px">
+                <div style="display:flex;flex-direction:column;gap:11px">
                   <div>
-                    <label class="small" style="font-weight:700;display:block;margin-bottom:4px">Место в городе:</label>
-                    <input id="comm_venue" value="${saEsc(COMM_DRAFT.venueName)}" placeholder="${saEsc(selectedCat.defaultVenueHint || "Например: Детский дом №2")}" maxlength="120" style="width:100%">
-                  </div>
-                  <div>
-                    <label class="small" style="font-weight:700;display:block;margin-bottom:4px">Своими словами: что именно сделаете для людей?</label>
-                    <textarea id="comm_desc" rows="3" maxlength="320" placeholder="Например: приедем после тренировки без камер, сыграем с ребятами 4×4, привезём мячи и спокойно попьём чай…" style="width:100%;resize:vertical">${saEsc(COMM_DRAFT.description)}</textarea>
-                  </div>
-                  <div>
-                    <label class="small" style="font-weight:700;display:block;margin-bottom:5px">Кто из игроков поедет лично (0–5):</label>
+                    <label class="sa-field-lbl">Кто из игроков поедет лично (0–5):</label>
                     <div class="sa-roster-grid">
                       ${roster.length ? roster.map((p) => {
                         const on = COMM_DRAFT.playerIds.includes(p.id);
                         return `<button type="button" class="sa-player-btn ${on ? "on" : ""}" data-comm-pid="${saEsc(p.id)}">${saEsc(p.name)}${p.pos ? ` · ${saEsc(p.pos)}` : ""}</button>`;
-                      }).join("") : `<span class="small muted">В заявке пока нет игроков.</span>`}
+                      }).join("") : `<span class="small muted">Именная заявка игроков не загружена — вы можете описать участие команды или молодёжки прямо в тексте.</span>`}
                     </div>
                     ${hub.coachName ? `
                       <label style="display:inline-flex;align-items:center;gap:7px;margin-top:8px;font-size:12.5px;cursor:pointer">
@@ -810,16 +757,20 @@ async function renderClubCommunityTab(
                       </label>
                     ` : ""}
                   </div>
-                  <div>
-                    <div class="row sp" style="margin-bottom:4px">
-                      <label class="small" style="font-weight:700">Инвентарь / помощь по делу (необязательно):</label>
-                      <span class="small muted sa-num">${COMM_DRAFT.aidRub > 0 ? `${saRub(COMM_DRAFT.aidRub)} (${saEur(aidEur)})` : "0 ₽ — главное ваше время"}</span>
+                  <div class="sa-opt-grid">
+                    <div>
+                      <label class="sa-field-lbl" for="comm_aid_inp">Бюджет на инвентарь / помощь (₽)</label>
+                      <input id="comm_aid_inp" type="number" min="0" max="1000000" step="1000" value="${Number(COMM_DRAFT.aidRub || 0)}" style="width:100%" class="sa-num">
+                      <div class="small muted sa-num" style="margin-top:3px">${COMM_DRAFT.aidRub > 0 ? `${saRub(COMM_DRAFT.aidRub)} (${saEur(-aidEur)})` : "0 ₽ — время важнее денег"}</div>
                     </div>
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-                      ${[0, 25000, 60000, 120000].map((v) => `
-                        <button type="button" class="sa-preset-btn ${Number(COMM_DRAFT.aidRub) === v ? "on" : ""}" data-comm-aid="${v}">${v === 0 ? "0 ₽ (без трат)" : saRub(v)}</button>
-                      `).join("")}
-                      <input id="comm_aid_inp" type="number" min="0" max="1000000" step="5000" value="${Number(COMM_DRAFT.aidRub || 0)}" style="width:125px" class="sa-num">
+                    <div>
+                      <label class="sa-field-lbl" for="comm_promise_inp">Дать обещание людям на срок (необязательно)</label>
+                      <div style="display:flex;gap:6px">
+                        <input id="comm_promise_inp" type="text" maxlength="140" value="${saEsc(COMM_DRAFT.promiseText)}" placeholder="Например: провести мастер-класс через 2 нед." style="flex:1;min-width:0">
+                        <select id="comm_promise_days" style="width:86px" class="sa-num">
+                          ${[7, 14, 21, 30].map((d) => `<option value="${d}" ${Number(COMM_DRAFT.promiseDays) === d ? "selected" : ""}>${d} дн.</option>`).join("")}
+                        </select>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -828,22 +779,21 @@ async function renderClubCommunityTab(
 
             <div class="sa-summary-box">
               <div class="sa-sec-hdr" style="margin-bottom:6px">
-                <span>Готовность к выезду</span>
+                <span>Ваш план выезда</span>
                 <span class="small muted sa-num">${formatDateRuShort(COMM_DRAFT.activityDate)}</span>
               </div>
-              <div class="sa-stat-row"><span>Повод</span><b>${selectedCat.icon || ""} ${saEsc(selectedReq ? selectedReq.title : selectedCat.shortTitle || "")}</b></div>
+              <div class="sa-stat-row"><span>Место</span><b id="comm_sum_venue">${saEsc(COMM_DRAFT.venueName.trim() || "Пока не указано")}</b></div>
               <div class="sa-stat-row"><span>День</span><b class="sa-num">${saEsc(dateStatus.weekdayLabel)} · ${dateStatus.dayKind === "ordinary_weekday" ? "будни" : dateStatus.dayKind === "matchday" ? "день матча" : "выходной"}</b></div>
-              <div class="sa-stat-row"><span>Тон и камеры</span><b>${COMM_DRAFT.mediaMode === "quiet" ? "Без камер (от души)" : COMM_DRAFT.mediaMode === "moderate" ? "Скромно" : "С прессой (риск показухи)"}</b></div>
-              <div class="sa-stat-row"><span>Участие</span><b>${COMM_DRAFT.effortLevel === "deep" ? "2–3 часа с людьми" : COMM_DRAFT.effortLevel === "brief" ? "Короткий заезд" : "Через охрану"}</b></div>
-              <div class="sa-stat-row"><span>Люди от клуба</span><b class="sa-num">${COMM_DRAFT.playerIds.length} игр.${COMM_DRAFT.includeCoach && hub.coachName ? " + тренер" : ""}</b></div>
-              ${matchedPromise ? `<div class="sa-stat-row"><span>Шефство</span><b style="color:#15803d">Закроет обещание!</b></div>` : ""}
-              <div class="sa-stat-row"><span>Траты</span><b class="sa-num">${COMM_DRAFT.aidRub > 0 ? `${saRub(COMM_DRAFT.aidRub)} (${saEur(-aidEur)})` : "0 ₽"}</b></div>
+              <div class="sa-stat-row"><span>От клуба</span><b class="sa-num">${COMM_DRAFT.playerIds.length} игр.${COMM_DRAFT.includeCoach && hub.coachName ? " + тренер" : ""}</b></div>
+              ${matchedPromise ? `<div class="sa-stat-row"><span>Обещание</span><b style="color:#15803d">Закроет долг слова</b></div>` : ""}
+              ${COMM_DRAFT.promiseText.trim() ? `<div class="sa-stat-row"><span>Новое слово</span><b class="sa-num">На ${COMM_DRAFT.promiseDays} дн.</b></div>` : ""}
+              <div class="sa-stat-row"><span>Траты</span><b id="comm_sum_aid" class="sa-num">${COMM_DRAFT.aidRub > 0 ? `${saRub(COMM_DRAFT.aidRub)} (${saEur(-aidEur)})` : "0 ₽"}</b></div>
               <div class="sa-rule-box" style="margin-top:10px">
-                На месте возникнет живая ситуация — от решения команды прямо в моменте будет зависеть, поверят ли вам люди.
+                После выезда на месте возникнет живая сцена — и вы сами в свободной форме решите, как повести себя перед людьми.
               </div>
               <div style="margin-top:12px">
-                <button type="button" class="btn" id="comm_start_btn" style="width:100%;padding:10px 14px;font-weight:700" ${dateStatus.alreadyLogged ? "disabled" : ""}>
-                  Выехать к людям →
+                <button type="button" class="btn" id="comm_start_btn" style="width:100%;padding:10px 14px;font-weight:700;white-space:nowrap" ${dateStatus.alreadyLogged ? "disabled" : ""}>
+                  Реализовать задумку →
                 </button>
               </div>
             </div>
@@ -853,7 +803,7 @@ async function renderClubCommunityTab(
         <div class="panel">
           <div class="row sp" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">
             <h3 style="margin:0">Хроника работы с обществом (${activities.length})</h3>
-            <span class="small muted">Искренние поступки, показуха и отклик горожан</span>
+            <span class="small muted">Ваши дела, поведение на месте и честный отклик людей</span>
           </div>
           ${activities.length ? `
             <div style="display:flex;flex-direction:column;gap:9px">
@@ -862,6 +812,7 @@ async function renderClubCommunityTab(
                 const isBad = Number(a.deltaPoints || 0) < 0 || a.sincerityTier === "showoff";
                 const sin = sincerityMeta(a.sincerityTier);
                 const names = (a.participants || []).map((p: any) => p.name).join(", ");
+                const resLine = a.userResolution || a.dilemmaChoiceLabel || "";
                 const reactBg = isBad ? "#fef2f2" : a.sincerityTier === "formal" ? "#fefce8" : a.sincerityTier === "heartfelt" ? "#f0fdf4" : "#f8fafc";
                 const reactBorder = isBad ? "#fca5a5" : a.sincerityTier === "formal" ? "#fcd34d" : a.sincerityTier === "heartfelt" ? "#bbf7d0" : "#cbd5e1";
                 const reactColor = isBad ? "#991b1b" : a.sincerityTier === "formal" ? "#92400e" : a.sincerityTier === "heartfelt" ? "#14532d" : "#334155";
@@ -869,7 +820,7 @@ async function renderClubCommunityTab(
                   <div class="sa-act-item ${isNew ? "highlight" : ""} ${isBad ? "bad" : ""}">
                     <div class="row sp" style="gap:8px;flex-wrap:wrap">
                       <div style="font-weight:800;font-size:14px;color:var(--deep);display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                        <span>${a.icon || "🤝"} ${saEsc(a.categoryTitle)} · ${saEsc(a.venueName)}</span>
+                        <span>${a.icon || "🤝"} ${saEsc(a.venueName)}${a.categoryTitle ? ` · ${saEsc(a.categoryTitle)}` : ""}</span>
                         <span class="sa-badge-sin ${sin.cls}">${saEsc(sin.label)}${typeof a.sincerityScore === "number" ? ` · ${a.sincerityScore}%` : ""}</span>
                       </div>
                       <div class="sa-num" style="font-weight:800;color:${deltaColor(a.deltaPoints)}">${fmtSignedDelta(a.deltaPoints)} к рейтингу</div>
@@ -878,7 +829,7 @@ async function renderClubCommunityTab(
                       ${saEsc(a.weekdayLabel)}, ${formatDateRuShort(a.activityDate)} · ${saEsc(a.dayKindLabel)}${a.aidRub > 0 ? ` · Помощь: ${saRub(a.aidRub)}` : ""}
                     </div>
                     <div style="font-size:13px;line-height:1.45;color:var(--ink)">${saEsc(a.description)}</div>
-                    ${a.dilemmaChoiceLabel ? `<div class="small" style="color:#334155"><b>На месте выбрано:</b> ${saEsc(a.dilemmaChoiceLabel)}</div>` : ""}
+                    ${resLine ? `<div class="small" style="color:#334155"><b>На месте:</b> ${saEsc(resLine)}</div>` : ""}
                     ${a.sinceritySummary ? `<div class="small muted">${saEsc(a.sinceritySummary)}</div>` : ""}
                     ${(names || a.includeCoach) ? `
                       <div class="small" style="color:#334155">
@@ -895,7 +846,7 @@ async function renderClubCommunityTab(
               }).join("")}
             </div>
           ` : `
-            <div class="empty">Клуб ещё не выезжал к горожанам. Без живой работы рейтинг постепенно падает (${rating.score}/100) — откликнитесь на обращение города или предложите своё дело выше.</div>
+            <div class="empty">Клуб ещё не выезжал к горожанам. Придумайте свой будничный шаг выше — рейтинг падает без живой связи с людьми (${rating.score}/100).</div>
           `}
         </div>
       </div>
@@ -907,7 +858,7 @@ async function renderClubCommunityTab(
     });
 
     container.querySelector("#comm_cancel_pending")?.addEventListener("click", async () => {
-      const res = await act(() => api("/club/community/cancel", { teamId: tid }), "Возврат к плану выезда");
+      const res = await act(() => api("/club/community/cancel", { teamId: tid }), "Возврат к замыслу");
       if (res?.hub) {
         hub = res.hub;
         pendingVisit = null;
@@ -915,42 +866,65 @@ async function renderClubCommunityTab(
       }
     });
 
-    container.querySelectorAll("[data-comm-choice]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const choiceId = (btn as HTMLElement).dataset.commChoice || "";
-        if (!choiceId || !pendingVisit) return;
-        const res = await act(
-          () =>
-            api("/club/community/resolve", {
-              teamId: tid,
-              visitId: pendingVisit.id,
-              choiceId,
-            }),
-          ""
-        );
-        if (res?.hub) {
-          COMM_DRAFT.lastOutcome = {
-            activity: res.activity,
-            promiseCreated: res.promiseCreated,
-            promiseFulfilled: res.promiseFulfilled,
-          };
-          COMM_DRAFT.lastCreatedId = res.activity?.id || "";
-          COMM_DRAFT.description = "";
-          COMM_DRAFT.promiseIdToFulfill = null;
-          COMM_DRAFT.requestId = null;
-          clubData.fanRating = res.hub.fanRating;
-          if (toast && res.activity) {
-            const d = Number(res.activity.deltaPoints || 0);
-            toast(
-              d >= 0
-                ? `Выезд завершён: ${fmtSignedDelta(d)} к Народному рейтингу`
-                : `Показуха не сработала: ${fmtSignedDelta(d)} к Народному рейтингу`,
-              d >= 0 ? "ok" : "err"
-            );
-          }
-          onRefresh();
+    container.querySelector("#comm_resolve_text")?.addEventListener("input", (ev: any) => {
+      COMM_DRAFT.resolveText = ev.target.value;
+    });
+    container.querySelector("#comm_resolve_aid")?.addEventListener("input", (ev: any) => {
+      COMM_DRAFT.resolveExtraAidRub = Math.max(0, Math.min(1_000_000, Math.round(Number(ev.target.value || 0))));
+    });
+    container.querySelector("#comm_resolve_promise")?.addEventListener("input", (ev: any) => {
+      COMM_DRAFT.resolvePromiseText = ev.target.value;
+    });
+    container.querySelector("#comm_resolve_promise_days")?.addEventListener("change", (ev: any) => {
+      COMM_DRAFT.resolvePromiseDays = Math.max(3, Math.min(30, Math.round(Number(ev.target.value || 14))));
+    });
+
+    container.querySelector("#comm_resolve_btn")?.addEventListener("click", async () => {
+      if (!pendingVisit) return;
+      if (COMM_DRAFT.resolveText.trim().length < 8) {
+        if (toast) toast("Напишите своими словами, что именно вы сделаете на месте (минимум 8 символов)", "err");
+        return;
+      }
+      const res = await act(
+        () =>
+          api("/club/community/resolve", {
+            teamId: tid,
+            visitId: pendingVisit.id,
+            userResolution: COMM_DRAFT.resolveText,
+            extraAidRub: COMM_DRAFT.resolveExtraAidRub,
+            promiseText: COMM_DRAFT.resolvePromiseText,
+            promiseDays: COMM_DRAFT.resolvePromiseDays,
+          }),
+        ""
+      );
+      if (res?.hub) {
+        COMM_DRAFT.lastOutcome = {
+          activity: res.activity,
+          promiseCreated: res.promiseCreated,
+          promiseFulfilled: res.promiseFulfilled,
+        };
+        COMM_DRAFT.lastCreatedId = res.activity?.id || "";
+        COMM_DRAFT.venueName = "";
+        COMM_DRAFT.description = "";
+        COMM_DRAFT.promiseText = "";
+        COMM_DRAFT.aidRub = 0;
+        COMM_DRAFT.promiseIdToFulfill = null;
+        COMM_DRAFT.resolveVisitId = "";
+        COMM_DRAFT.resolveText = "";
+        COMM_DRAFT.resolveExtraAidRub = 0;
+        COMM_DRAFT.resolvePromiseText = "";
+        clubData.fanRating = res.hub.fanRating;
+        if (toast && res.activity) {
+          const d = Number(res.activity.deltaPoints || 0);
+          toast(
+            d >= 0
+              ? `Выезд завершён: ${fmtSignedDelta(d)} к Народному рейтингу`
+              : `Люди не поверили: ${fmtSignedDelta(d)} к Народному рейтингу`,
+            d >= 0 ? "ok" : "err"
+          );
         }
-      });
+        onRefresh();
+      }
     });
 
     container.querySelectorAll("[data-fulfill-promise]").forEach((btn) => {
@@ -959,66 +933,14 @@ async function renderClubCommunityTab(
         const pr = activePromises.find((x) => x.id === pid);
         if (!pr) return;
         COMM_DRAFT.promiseIdToFulfill = pr.id;
-        COMM_DRAFT.requestId = null;
-        COMM_DRAFT.categoryId = pr.categoryId || COMM_DRAFT.categoryId;
         COMM_DRAFT.venueName = pr.venueName || "";
-        COMM_DRAFT.mediaMode = "quiet";
-        COMM_DRAFT.effortLevel = "deep";
         paintAll();
       });
     });
 
-    container.querySelectorAll("[data-comm-req]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const rid = (btn as HTMLElement).dataset.commReq || "";
-        const reqItem = requests.find((x) => x.id === rid);
-        if (!reqItem || reqItem.completed) return;
-        COMM_DRAFT.requestId = reqItem.id;
-        COMM_DRAFT.promiseIdToFulfill = null;
-        COMM_DRAFT.categoryId = reqItem.categoryId || "orphanage_visit";
-        COMM_DRAFT.venueName = reqItem.venueName || "";
-        COMM_DRAFT.aidRub = Number(reqItem.recommendedAidRub || 0);
-        paintAll();
-      });
-    });
-
-    const clearToCustom = () => {
-      COMM_DRAFT.requestId = null;
+    container.querySelector("#comm_unpin_promise")?.addEventListener("click", () => {
       COMM_DRAFT.promiseIdToFulfill = null;
-      const cat = catalog.find((x) => x.id === COMM_DRAFT.categoryId);
-      if (requests.some((r) => r.venueName === COMM_DRAFT.venueName)) {
-        COMM_DRAFT.venueName = cat?.defaultVenueHint || "";
-      }
       paintAll();
-    };
-    container.querySelector("#comm_custom_mode_btn")?.addEventListener("click", clearToCustom);
-    container.querySelector("#comm_clear_req")?.addEventListener("click", clearToCustom);
-
-    container.querySelectorAll("[data-comm-cat]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const nextCatId = (btn as HTMLElement).dataset.commCat || "orphanage_visit";
-        const prevCat = catalog.find((x) => x.id === COMM_DRAFT.categoryId);
-        const nextCat = catalog.find((x) => x.id === nextCatId);
-        COMM_DRAFT.categoryId = nextCatId;
-        if (!COMM_DRAFT.venueName || COMM_DRAFT.venueName === prevCat?.defaultVenueHint) {
-          COMM_DRAFT.venueName = nextCat?.defaultVenueHint || "";
-        }
-        paintAll();
-      });
-    });
-
-    container.querySelectorAll("[data-comm-media]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        COMM_DRAFT.mediaMode = ((btn as HTMLElement).dataset.commMedia || "quiet") as any;
-        paintAll();
-      });
-    });
-
-    container.querySelectorAll("[data-comm-effort]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        COMM_DRAFT.effortLevel = ((btn as HTMLElement).dataset.commEffort || "deep") as any;
-        paintAll();
-      });
     });
 
     container.querySelectorAll("[data-comm-date]").forEach((btn) => {
@@ -1038,10 +960,21 @@ async function renderClubCommunityTab(
 
     container.querySelector("#comm_venue")?.addEventListener("input", (ev: any) => {
       COMM_DRAFT.venueName = ev.target.value;
+      const el = container.querySelector("#comm_sum_venue");
+      if (el) el.textContent = COMM_DRAFT.venueName.trim() || "Пока не указано";
     });
 
     container.querySelector("#comm_desc")?.addEventListener("input", (ev: any) => {
       COMM_DRAFT.description = ev.target.value;
+    });
+
+    container.querySelector("#comm_promise_inp")?.addEventListener("input", (ev: any) => {
+      COMM_DRAFT.promiseText = ev.target.value;
+    });
+
+    container.querySelector("#comm_promise_days")?.addEventListener("change", (ev: any) => {
+      COMM_DRAFT.promiseDays = Math.max(3, Math.min(30, Math.round(Number(ev.target.value || 14))));
+      paintAll();
     });
 
     container.querySelectorAll("[data-comm-pid]").forEach((btn) => {
@@ -1066,38 +999,35 @@ async function renderClubCommunityTab(
       paintAll();
     });
 
-    container.querySelectorAll("[data-comm-aid]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        COMM_DRAFT.aidRub = Number((btn as HTMLElement).dataset.commAid || 0);
-        paintAll();
-      });
-    });
-
-    container.querySelector("#comm_aid_inp")?.addEventListener("change", (ev: any) => {
+    container.querySelector("#comm_aid_inp")?.addEventListener("input", (ev: any) => {
       COMM_DRAFT.aidRub = Math.max(0, Math.min(1_000_000, Math.round(Number(ev.target.value || 0))));
-      paintAll();
+      const nextEur = Math.round(Number(COMM_DRAFT.aidRub || 0) / Number(hub.rubPerEur || 105));
+      const el = container.querySelector("#comm_sum_aid");
+      if (el) el.textContent = COMM_DRAFT.aidRub > 0 ? `${saRub(COMM_DRAFT.aidRub)} (${saEur(-nextEur)})` : "0 ₽";
     });
 
     container.querySelector("#comm_start_btn")?.addEventListener("click", async () => {
-      if (COMM_DRAFT.description.trim().length < 10) {
-        if (toast) toast("Опишите своими словами, что именно команда сделает для людей (минимум 10 символов)", "err");
+      if (COMM_DRAFT.venueName.trim().length < 2) {
+        if (toast) toast("Напишите, куда именно отправляется клуб (например, школа, двор или больница)", "err");
+        return;
+      }
+      if (COMM_DRAFT.description.trim().length < 12) {
+        if (toast) toast("Опишите своими словами, что именно и как сделает команда (минимум 12 символов)", "err");
         return;
       }
       const res = await act(
         () =>
           api("/club/community/start", {
             teamId: tid,
-            requestId: COMM_DRAFT.requestId,
             promiseIdToFulfill: COMM_DRAFT.promiseIdToFulfill,
-            categoryId: COMM_DRAFT.categoryId,
             activityDate: COMM_DRAFT.activityDate,
             venueName: COMM_DRAFT.venueName,
             description: COMM_DRAFT.description,
             playerIds: COMM_DRAFT.playerIds,
             includeCoach: COMM_DRAFT.includeCoach,
-            mediaMode: COMM_DRAFT.mediaMode,
-            effortLevel: COMM_DRAFT.effortLevel,
             aidRub: COMM_DRAFT.aidRub,
+            promiseText: COMM_DRAFT.promiseText,
+            promiseDays: COMM_DRAFT.promiseDays,
           }),
         ""
       );
