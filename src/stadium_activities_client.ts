@@ -527,9 +527,6 @@ async function renderClubCommunityTab(
           <div style="flex:1;min-width:260px">
             <div style="font-size:11px;letter-spacing:.4px;color:#f0c419;font-weight:700">Работа с обществом вне поля</div>
             <h2 style="margin:4px 0 6px;color:#fff;font-size:20px;text-wrap:balance">${saEsc(hub.teamName)} · Народный рейтинг клуба</h2>
-            <div style="font-size:13px;color:#d6e8dc;line-height:1.5;max-width:720px">
-              Никаких шаблонов и подсказок: вы сами решаете, куда поехать, кого взять, как говорить с людьми и что сделать. Искреннее дело в будни поднимает уважение города, а показуха, срыв обещаний и простой тянут рейтинг вниз.
-            </div>
             <div style="margin-top:11px;display:flex;gap:8px;flex-wrap:wrap">
               <a href="#/peoples-rating" class="btn sm" style="background:#f0c419;color:#0d2f21;font-weight:800;text-decoration:none;white-space:nowrap">Таблица Народного рейтинга</a>
             </div>
@@ -553,18 +550,6 @@ async function renderClubCommunityTab(
             </div>
           </div>
         </div>
-
-        ${(rating.decayPoints > 0 || rating.brokenPromisesPenalty > 0 || rating.trend === "falling") ? `
-          <div class="sa-decay-banner" style="background:${rating.trend === "falling" || rating.decayPoints >= 2 ? "#fef2f2" : "#fefce8"};border:1px solid ${rating.trend === "falling" || rating.decayPoints >= 2 ? "#fca5a5" : "#fcd34d"};color:${rating.trend === "falling" || rating.decayPoints >= 2 ? "#991b1b" : "#92400e"}">
-            <div>
-              <b>${rating.trend === "falling" ? "Доверие горожан пошатнулось:" : "Рейтинг снижается без живых дел:"}</b>
-              ${saEsc(rating.decayNote || "Давно не было искренних будничных выездов к людям.")}
-            </div>
-            <div class="sa-num" style="font-weight:800;white-space:nowrap">
-              ${rating.decayPoints > 0 ? `Простой: −${Number(rating.decayPoints).toFixed(1)}` : ""}${rating.decayPoints > 0 && rating.brokenPromisesPenalty > 0 ? " · " : ""}${rating.brokenPromisesPenalty > 0 ? `Срыв слова: −${Number(rating.brokenPromisesPenalty).toFixed(1)}` : ""}
-            </div>
-          </div>
-        ` : ""}
 
         ${outAct ? `
           <div class="sa-outcome-box" style="background:${outAct.deltaPoints < 0 ? "#fef2f2" : outAct.sincerityTier === "heartfelt" ? "#f0fdf4" : "#f8fafc"};border:1px solid ${outAct.deltaPoints < 0 ? "#fca5a5" : outAct.sincerityTier === "heartfelt" ? "#86efac" : "#cbd5e1"}">
@@ -702,9 +687,6 @@ async function renderClubCommunityTab(
                   <div>
                     <label class="sa-field-lbl" for="comm_desc">Что и как именно решите сделать?</label>
                     <textarea id="comm_desc" class="sa-textarea" rows="4" maxlength="420" placeholder="Напишите по-своему: чем поможете, как проведёте время с людьми, поедут ли камеры или всё пройдёт тихо по-человечески…">${saEsc(COMM_DRAFT.description)}</textarea>
-                    <div class="small muted" style="margin-top:4px">
-                      Люди ценят живое время в обычные будни, уважение и личное участие — откупиться деньгами или приехать ради фотосессии не выйдет.
-                    </div>
                   </div>
                 </div>
               </div>
