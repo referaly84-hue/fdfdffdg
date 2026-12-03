@@ -4610,21 +4610,9 @@ async function pgFixtures(app, comp = 'rpl', round) {
   ${renderCompTabs(comp, 'fixtures')}
   ${infoBadge}
   ${cupFilterTabs}
-  ${all.length ? (() => {
-    const motInRound = list.find(f => f.isMatchOfTheTour);
-    const motBanner = motInRound ? (() => {
-      const mti = formatMatchTime(motInRound);
-      return `<div class="mot-round-banner">
-        <div style="min-width:0">
-          <div style="font-size:12px;font-weight:800;color:#854d0e">⭐ МАТЧ ТУРА${motInRound.matchOfTheTourReason ? ` · ${e(motInRound.matchOfTheTourReason)}` : ''}</div>
-          <div style="font-weight:700;font-size:14.5px;color:var(--deep);margin-top:2px">${e(motInRound.homeName)} — ${e(motInRound.awayName)}${motInRound.status === 'done' || motInRound.status === 'live' ? ` (${motInRound.hg ?? 0}:${motInRound.ag ?? 0})` : ''}</div>
-          <div class="small muted">${e(mti.dateStr)}${mti.timeStr ? ' · ' + e(mti.timeStr) : ''}${motInRound.stadium ? ` · 🏟 ${e(motInRound.stadium)}` : ''}${motInRound.commentator?.label ? ` · 🎙️ ${e(motInRound.commentator.label)}` : ''}</div>
-        </div>
-        <a href="#/match/${e(motInRound.id)}" class="btn sm" style="white-space:nowrap">Открыть матч →</a>
-      </div>`;
-    })() : '';
-    return `<div class="row sp" style="margin-bottom:12px"><button class="btn alt sm" id="pv" ${i <= 0 ? 'disabled' : ''}>← Назад</button><b>${e(cur)}</b><button class="btn alt sm" id="nx" ${i >= rounds.length - 1 ? 'disabled' : ''}>Вперёд →</button></div>${adminRoundShiftBar}${motBanner}<div class="panel">${list.map(f => fxRow(f, isNationalComp || comp === 'friendly_match')).join('')}</div>`;
-  })() : `<div class="empty panel">${isNationalComp ? 'Товарищеские матчи сборной ещё не назначены.' : 'Расписание ещё не создано — администратор сделает это в разделе «Админка».'}</div>`}`;
+  ${all.length
+    ? `<div class="row sp" style="margin-bottom:12px"><button class="btn alt sm" id="pv" ${i <= 0 ? 'disabled' : ''}>← Назад</button><b>${e(cur)}</b><button class="btn alt sm" id="nx" ${i >= rounds.length - 1 ? 'disabled' : ''}>Вперёд →</button></div>${adminRoundShiftBar}<div class="panel">${list.map(f => fxRow(f, isNationalComp || comp === 'friendly_match')).join('')}</div>`
+    : `<div class="empty panel">${isNationalComp ? 'Товарищеские матчи сборной ещё не назначены.' : 'Расписание ещё не создано — администратор сделает это в разделе «Админка».'}</div>`}`;
 
   app.querySelectorAll('[data-fxv]').forEach(b => b.onclick = () => {
     FX_VIEW = b.dataset.fxv;
