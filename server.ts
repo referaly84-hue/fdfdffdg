@@ -8858,6 +8858,7 @@ function seed() {
     clubActivity: {},
     stadiumMatchPlans: {},
     clubFanRatings: {},
+    clubSeasonTickets: {},
     communityActivities: [],
     telegramAdminMessages: [],
     stadiums: []
@@ -16873,13 +16874,18 @@ ${refInfo()}
     const outHText = Array.isArray(sa.homeOutreachLabels) && sa.homeOutreachLabels.length ? sa.homeOutreachLabels.join(", ") : "";
     const outAText = Array.isArray(sa.awayOutreachLabels) && sa.awayOutreachLabels.length ? sa.awayOutreachLabels.join(", ") : "";
 
+    const stNote =
+      Number(sa.seasonPassHolders || 0) > 0
+        ? `\n- Абонементы: на домашнем секторе уже есть ${Number(sa.seasonPassHolders).toLocaleString("ru-RU")} владельцев сезонных абонементов (они приходят без доплаты за разовый билет).`
+        : "";
+
     u += `4.2. СТАДИОН, БИЛЕТЫ, ПРЕДМАТЧЕВОЕ ШОУ И ТРИБУНЫ:
 - Арена и квоты: «${sa.arenaName}» (вместимость ${capFmt} мест${sa.roofLabel ? `, крыша: ${sa.roofLabel}` : ""}). Квота хозяев: ${sa.effectiveHomeQuotaPct ?? (100 - Number(sa.effectiveAwayQuotaPct || 10))}% (${homeSeatsFmt} мест), квота гостей «${A}»: ${sa.effectiveAwayQuotaPct}% (${awaySeatsFmt} мест).
-- Билеты и акции: средняя цена билета хозяев — ${sa.homeTicketPriceRub} ₽ (${sa.priceFairnessLabel}; ориентир лиги ~${sa.fairAnchorRub} ₽)${awayDiscountNote}.${sa.showHighlights ? `\n- Предматчевое шоу и оформление: ${sa.showHighlights}.` : "\n- Предматчевое шоу: без специальной шоу-программы."}${outHText ? `\n- Работа «${H}» с болельщиками: ${outHText}.` : ""}${outAText ? `\n- Работа «${A}» с выездом: ${outAText}.` : ""}${sa.homeAppealText ? `\n- Призыв «${H}» к своим болельщикам: «${sa.homeAppealText}».` : ""}${sa.awayAppealText ? `\n- Призыв «${A}» к выездному сектору: «${sa.awayAppealText}».` : ""}`;
+- Билеты и акции: средняя цена билета хозяев — ${sa.homeTicketPriceRub} ₽ (≈ ${Math.round((Number(sa.homeTicketPriceRub || 0) / 105) * 10) / 10} €; ${sa.priceFairnessLabel}; ориентир лиги ~${sa.fairAnchorRub} ₽)${awayDiscountNote}.${stNote}${sa.showHighlights ? `\n- Предматчевое шоу и оформление: ${sa.showHighlights}.` : "\n- Предматчевое шоу: без специальной шоу-программы."}${outHText ? `\n- Работа «${H}» с болельщиками: ${outHText}.` : ""}${outAText ? `\n- Работа «${A}» с выездом: ${outAText}.` : ""}${sa.homeAppealText ? `\n- Призыв «${H}» к своим болельщикам: «${sa.homeAppealText}».` : ""}${sa.awayAppealText ? `\n- Призыв «${A}» к выездному сектору: «${sa.awayAppealText}».` : ""}`;
 
     if (isOpeningOrPre && (!settledAi || mode === "light")) {
       u += `
-- ЖИВАЯ ОЦЕНКА ТРИБУН НЕЙРОСЕТЬЮ (БЕЗ ФИКСИРОВАННЫХ +%): в реальном футболе ни одно шоу или призыв не гарантируют фиксированного «+X%» явки. Сам взвесь афишу, турнирную интригу, дерби/Матч тура, погоду и крышу, справедливость цены в ₽, масштаб предматчевого шоу, работу клубов с людьми и скидки гостям — и ВЕРНИ реалистичный итог в "state_at_end.stadium_eval" (${mode === "light" ? 'или корневом "stadium_eval"' : ""}): {"totalAttendance": целое 0..${sa.capacity}, "awayFans": целое 0..${sa.awayQuotaSeats}, "atmosphereSummary": "1–2 живых предложения об атмосфере без %"}.${mode !== "light" && sa.showHighlights ? ` В ПРЕМАТЧЕ (РАЗДЕЛ 0) обязательно покажи предматчевое шоу (${sa.showHighlights}), реакцию трибун и настрой гостевого сектора!` : ""}
+- ЖИВАЯ ОЦЕНКА ТРИБУН НЕЙРОСЕТЬЮ (БЕЗ ФИКСИРОВАННЫХ +%): в реальном футболе ни одно шоу или призыв не гарантируют фиксированного «+X%» явки. Сам взвесь афишу, турнирную интригу, дерби/Матч тура, погоду и крышу, справедливость цены в ₽ (если цена заградительно огромная — 10 000–100 000 ₽ или в несколько раз выше рынка — разовые билеты купят буквально пару человек; если символическая ~105 ₽ / 1 € — придут почти все желающие), владельцев абонементов, шоу и работу с болельщиками — и ВЕРНИ реалистичный итог в "state_at_end.stadium_eval" (${mode === "light" ? 'или корневом "stadium_eval"' : ""}): {"totalAttendance": целое 0..${sa.capacity}, "awayFans": целое 0..${sa.awayQuotaSeats}, "atmosphereSummary": "1–2 живых предложения об атмосфере без %"}.${mode !== "light" && sa.showHighlights ? ` В ПРЕМАТЧЕ (РАЗДЕЛ 0) обязательно покажи предматчевое шоу (${sa.showHighlights}), реакцию трибун и настрой гостевого сектора!` : ""}
 
 `;
     } else if (settledAi) {

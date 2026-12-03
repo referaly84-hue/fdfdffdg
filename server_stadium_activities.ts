@@ -186,6 +186,27 @@ export interface QuotaRuleResolution {
   awayQuotaLockedReason: string | null;
 }
 
+export interface SeasonTicketCampaignRecord {
+  key: string;
+  teamId: string;
+  season: string;
+  comp: string;
+  capacity: number;
+  homeQuotaSeats: number;
+  quotaPct: number;
+  maxQuotaSeats: number;
+  priceRub: number;
+  fairPassAnchorRub: number;
+  includeCup: boolean;
+  homeLeagueMatchesCount: number;
+  soldCount: number;
+  grossRevenueRub: number;
+  grossRevenueEur: number;
+  demandSummary: string;
+  launched: boolean;
+  launchedAt: string;
+}
+
 export interface MatchdayAttendanceForecast {
   capacity: number;
   homeQuotaSeats: number;
@@ -195,12 +216,17 @@ export interface MatchdayAttendanceForecast {
   totalAttendance: number;
   fillPct: number;
   homeTicketPriceRub: number;
+  fairAnchorRub: number;
   awayResalePriceRub: number;
   awayBuyoutPct: number;
   awayBoughtSeats: number;
   awayBoughtSoldSeats: number;
   awayDirectSoldSeats: number;
+  seasonPassHolders: number;
+  seasonPassAttendees: number;
+  walkUpHomeFans: number;
   homeGateRevenueRub: number;
+  homeBaseOrgCostRub: number;
   homeShowCostRub: number;
   homeOutreachCostRub: number;
   homeNetRub: number;
@@ -466,6 +492,9 @@ export function ensureStadiumActivitiesDb(db: any): void {
   if (!db.clubFanRatings || typeof db.clubFanRatings !== "object" || Array.isArray(db.clubFanRatings)) {
     db.clubFanRatings = {};
   }
+  if (!db.clubSeasonTickets || typeof db.clubSeasonTickets !== "object" || Array.isArray(db.clubSeasonTickets)) {
+    db.clubSeasonTickets = {};
+  }
   if (!Array.isArray(db.communityActivities)) {
     db.communityActivities = [];
   }
@@ -494,9 +523,41 @@ export function getDefaultTicketPriceRub(comp?: string, homeComp?: string): numb
   if (c === "rpl") return 1400;
   if (c === "cup") return 800;
   if (c === "fnl") return 500;
-  if (c === "2la_gold" || c === "2la_silver") return 300;
+  if (c === "2la_gold" || c === "2la_silver") return 400;
   if (c === "media" || c === "media_div2") return 500;
-  return 250;
+  return 350;
+}
+
+/**
+ * Mandatory base matchday organization payment (stadium maintenance, security/stewards,
+ * utilities, turnstiles, medical & pitch prep). Calibrated > 105 RUB (1 EUR) per seat
+ * so dumping tickets at ~1 EUR ALWAYS produces a realistic financial loss even at 100% fill.
+ */
+export function getBaseMatchOrgCostRub(comp?: string, homeComp?: string, capacity = 15000): number {
+  const cap = Math.max(500, Math.round(Number(capacity || 15000)));
+  const c = String(comp || homeComp || "rpl").toLowerCase();
+  let fixed = 120_000;
+  let perSeat = 112;
+  if (c === "supercup") {
+    fixed = 2_200_000;
+    perSeat = 150;
+  } else if (c === "rpl") {
+    fixed = 1_800_000;
+    perSeat = 145;
+  } else if (c === "cup") {
+    fixed = 900_000;
+    perSeat = 125;
+  } else if (c === "fnl") {
+    fixed = 450_000;
+    perSeat = 118;
+  } else if (c === "2la_gold" || c === "2la_silver") {
+    fixed = 120_000;
+    perSeat = 112;
+  } else {
+    fixed = 120_000;
+    perSeat = 112;
+  }
+  return Math.round((fixed + cap * perSeat) / 1000) * 1000;
 }
 
 export function getActivityCostRub(item: ShowActivityCatalogItem | FanOutreachCatalogItem, comp?: string, homeComp?: string): number {
@@ -848,8 +909,8 @@ export function getOrBuildDefaultPlan(
     }
   }
 
-  // Clamp realistic average ticket price 100..5000 RUB and resale price <= homeTicketPriceRub
-  plan.homeTicketPriceRub = clamp(Math.round(Number(plan.homeTicketPriceRub || defPrice)), 100, 5000);
+  // Allow full club-set average ticket price 1..100000 RUB (~0.01..952 EUR) and resale price <= homeTicketPriceRub
+  plan.homeTicketPriceRub = clamp(Math.round(Number(plan.homeTicketPriceRub ?? defPrice)), 1, 100_000);
   if (plan.awayBuyoutPct > 0) {
     plan.awayResalePriceRub = clamp(Math.round(Number(plan.awayResalePriceRub ?? plan.homeTicketPriceRub)), 0, plan.homeTicketPriceRub);
   } else {
@@ -860,6 +921,234 @@ export function getOrBuildDefaultPlan(
     db.stadiumMatchPlans[f.id] = plan;
   }
   return plan;
+}
+
+export function getTeamHomeScheduleCounts(ctx: StadiumActivitiesServerContext, teamId: string, season?: string) {
+  const db = ctx.getDb();
+  const curSeason = String(season || ctx.S());
+  const teamObj = ctx.team(teamId);
+  const comp = String(teamObj?.comp || "rpl").toLowerCase();
+  const homeLeagueFixtures = (db.fixtures || []).filter(
+    (fx: any) =>
+      fx &&
+      !fx.tech &&
+      !ctx.isIntraSquad(fx) &&
+      fx.home === teamId &&
+      String(fx.comp || "").toLowerCase() === comp &&
+      (!fx.season || String(fx.season) === curSeason)
+  );
+  const homeCupFixtures = (db.fixtures || []).filter(
+    (fx: any) =>
+      fx &&
+      !fx.tech &&
+      !ctx.isIntraSquad(fx) &&
+      !fx.neutralField &&
+      !ctx.isFinalMatch(fx) &&
+      fx.home === teamId &&
+      String(fx.comp || "").toLowerCase() === "cup" &&
+      (!fx.season || String(fx.season) === curSeason)
+  );
+  const fallbackLeagueTotal = comp === "rpl" ? 15 : comp === "fnl" ? 17 : 10;
+  const totalHomeLeague = homeLeagueFixtures.length > 0 ? homeLeagueFixtures.length : fallbackLeagueTotal;
+  const remainingHomeLeague = homeLeagueFixtures.length > 0
+    ? homeLeagueFixtures.filter((fx: any) => fx.status === "scheduled").length
+    : fallbackLeagueTotal;
+  const remainingHomeCup = homeCupFixtures.filter((fx: any) => fx.status === "scheduled").length;
+  return {
+    comp,
+    season: curSeason,
+    totalHomeLeague,
+    remainingHomeLeague,
+    remainingHomeCup,
+  };
+}
+
+export function getClubSeasonTicketCampaign(
+  ctx: StadiumActivitiesServerContext,
+  teamId: string,
+  season?: string
+): SeasonTicketCampaignRecord | null {
+  const db = ctx.getDb();
+  ensureStadiumActivitiesDb(db);
+  const s = String(season || ctx.S());
+  const key = `${s}:${teamId}`;
+  const rec = db.clubSeasonTickets[key] || null;
+  return rec && rec.launched ? rec : null;
+}
+
+export function doesSeasonTicketCoverFixture(campaign: SeasonTicketCampaignRecord | null, f: any, isFinal: boolean): boolean {
+  if (!campaign || !campaign.launched || campaign.soldCount <= 0 || !f) return false;
+  if (f.home !== campaign.teamId) return false;
+  if (f.neutralField || isFinal) return false;
+  if (f.season && String(f.season) !== String(campaign.season)) return false;
+  const fxComp = String(f.comp || "").toLowerCase();
+  const campComp = String(campaign.comp || "").toLowerCase();
+  if (fxComp === campComp) return true;
+  if (campaign.includeCup && fxComp === "cup") return true;
+  return false;
+}
+
+export function getClubSeasonTicketState(ctx: StadiumActivitiesServerContext, teamId: string) {
+  const teamObj = ctx.team(teamId);
+  if (!teamObj) return null;
+  const sched = getTeamHomeScheduleCounts(ctx, teamId);
+  const st = ctx.findStadiumForTeam(teamObj);
+  const capacity = Math.max(500, Math.round(Number(st?.capacity || (sched.comp === "rpl" ? 22000 : sched.comp === "fnl" ? 11000 : 4500))));
+  const awayPct = sched.comp === "rpl" ? 7 : 10;
+  const homeQuotaSeats = Math.max(100, capacity - Math.max(40, Math.round(capacity * (awayPct / 100))));
+  const fairSinglePriceRub = getDefaultTicketPriceRub(sched.comp, sched.comp);
+  const matchesForAnchor = Math.max(1, sched.remainingHomeLeague > 0 ? sched.remainingHomeLeague : sched.totalHomeLeague);
+  const fairPassAnchorRub = Math.max(300, Math.round((fairSinglePriceRub * matchesForAnchor * 0.72) / 100) * 100);
+  const baseOrgPerMatchRub = getBaseMatchOrgCostRub(sched.comp, sched.comp, capacity);
+  const activeCampaign = getClubSeasonTicketCampaign(ctx, teamId, sched.season);
+
+  return {
+    teamId,
+    season: sched.season,
+    comp: sched.comp,
+    capacity,
+    homeQuotaSeats,
+    maxAllowedQuotaPct: 55,
+    totalHomeLeagueMatches: sched.totalHomeLeague,
+    remainingHomeLeagueMatches: sched.remainingHomeLeague,
+    remainingHomeCupMatches: sched.remainingHomeCup,
+    fairSinglePriceRub,
+    fairPassAnchorRub,
+    baseOrgPerMatchRub,
+    launched: !!activeCampaign,
+    campaign: activeCampaign,
+  };
+}
+
+export function evaluateSeasonTicketDemand(
+  ctx: StadiumActivitiesServerContext,
+  teamId: string,
+  params: { priceRub: number; quotaPct: number; includeCup: boolean }
+) {
+  const state = getClubSeasonTicketState(ctx, teamId);
+  if (!state) return null;
+  const teamObj = ctx.team(teamId);
+  const maxQuotaSeats = Math.max(10, Math.round(state.homeQuotaSeats * (clamp(params.quotaPct, 5, 55) / 100)));
+  const cupBoostAnchor = params.includeCup && state.remainingHomeCupMatches > 0 ? 1.12 : 1.0;
+  const effectiveAnchor = Math.max(200, state.fairPassAnchorRub * cupBoostAnchor);
+  const priceRub = clamp(Math.round(Number(params.priceRub || effectiveAnchor)), 1, 500_000);
+  const ratio = priceRub / effectiveAnchor;
+
+  // Loyalty base from league tier + People's Rating (community goodwill) + cup bonus
+  const fan = ensureClubFanRating(ctx, teamId);
+  const communityBoost = clamp((Number(fan?.fanPoints || 35) - 35) / 180, 0, 0.22);
+  const compBaseFill =
+    state.comp === "rpl" ? 0.68 : state.comp === "fnl" ? 0.48 : state.comp === "2la_gold" || state.comp === "2la_silver" ? 0.34 : 0.42;
+  const cupBonus = params.includeCup ? 0.08 : 0;
+
+  let demandFactor = 1.0;
+  let demandSummary = "";
+  if (ratio <= 0.15) {
+    demandFactor = 1.0;
+    demandSummary = `Абонементы по символической цене (${fmtRub(priceRub)} за сезон) моментально раскупили все ${fmtNumRu(maxQuotaSeats)} человек — выручка с сектора минимальна относительно расходов арены.`;
+  } else if (ratio <= 0.55) {
+    demandFactor = 0.94;
+    demandSummary = `Огромный ажиотаж из-за большой скидки: болельщики раскупили почти всю выделенную квоту абонементов.`;
+  } else if (ratio <= 0.9) {
+    demandFactor = 0.8;
+    demandSummary = `Выгодный сезонный абонемент привлёк широкую аудиторию постоянных болельщиков.`;
+  } else if (ratio <= 1.2) {
+    demandFactor = 0.66;
+    demandSummary = `Сбалансированная цена абонемента обеспечила стабильный костяк владельцев карт на сезон.`;
+  } else if (ratio <= 2.0) {
+    demandFactor = clamp(0.66 * Math.pow(1.2 / ratio, 1.5), 0.14, 0.62);
+    demandSummary = `Высокая стоимость абонемента заметно охладила спрос — карты взяли только самые обеспеченные фанаты.`;
+  } else if (ratio <= 5.0) {
+    demandFactor = clamp(0.24 * Math.pow(2.0 / ratio, 2.2), 0.015, 0.24);
+    demandSummary = `Очень дорогой абонемент отпугнул массового болельщика — проданы считанные единицы.`;
+  } else {
+    // Extreme price -> literally a couple of people
+    const tinyCount = clamp(Math.round(4 * Math.pow(5.0 / ratio, 1.2)), 1, 5);
+    const revRub = tinyCount * priceRub;
+    return {
+      maxQuotaSeats,
+      soldCount: tinyCount,
+      grossRevenueRub: revRub,
+      grossRevenueEur: rubToEur(revRub),
+      demandSummary: `По заградительной цене (${fmtRub(priceRub)}) абонемент купили буквально ${tinyCount} чел.`,
+    };
+  }
+
+  const rNoise = seededRandFromStr(`st_camp:${state.season}:${teamId}:${priceRub}:${params.quotaPct}`);
+  const rawFill = clamp((compBaseFill + communityBoost + cupBonus) * demandFactor * (0.93 + rNoise * 0.14), 0.02, 0.99);
+  const soldCount = clamp(Math.round(maxQuotaSeats * rawFill), 1, maxQuotaSeats);
+  const grossRevenueRub = soldCount * priceRub;
+
+  return {
+    maxQuotaSeats,
+    soldCount,
+    grossRevenueRub,
+    grossRevenueEur: rubToEur(grossRevenueRub),
+    demandSummary,
+  };
+}
+
+/**
+ * Realistic price-elasticity bounds for walk-up single-ticket spectators.
+ * Very high ticket prices (e.g. 5x..30x above fair anchor) collapse walk-up buyers to literally 2..15 people.
+ */
+export function computePriceDemandBounds(
+  priceRub: number,
+  fairAnchorRub: number,
+  walkUpHomeMaxSeats: number,
+  awayQuotaSeats: number,
+  awayBoughtSeats: number,
+  awayResalePriceRub: number
+) {
+  const anchor = Math.max(100, Number(fairAnchorRub || 1000));
+  const ratio = Math.max(0.01, Number(priceRub || anchor) / anchor);
+
+  let maxWalkUpHome = walkUpHomeMaxSeats;
+  let minWalkUpHome = 0;
+
+  if (ratio <= 0.35) {
+    // Ultra-cheap / 1 EUR dumping -> almost full arena of eager fans
+    minWalkUpHome = Math.round(walkUpHomeMaxSeats * 0.78);
+    maxWalkUpHome = walkUpHomeMaxSeats;
+  } else if (ratio <= 0.75) {
+    minWalkUpHome = Math.round(walkUpHomeMaxSeats * 0.45);
+    maxWalkUpHome = walkUpHomeMaxSeats;
+  } else if (ratio <= 1.35) {
+    maxWalkUpHome = walkUpHomeMaxSeats;
+  } else if (ratio < 8.5) {
+    const capFrac = clamp(Math.pow(1.35 / ratio, 2.35), 0.002, 1);
+    maxWalkUpHome = Math.max(2, Math.round(walkUpHomeMaxSeats * capFrac));
+  } else {
+    // Extremely high price -> literally a couple of people ("пару человек")
+    maxWalkUpHome = clamp(Math.round(14 * Math.pow(8.5 / ratio, 1.3)), 2, 14);
+  }
+
+  // Direct away fans also refuse absurd ticket prices (unless away club bought out & subsidized resale)
+  let maxAwayDirect = Math.max(0, awayQuotaSeats - awayBoughtSeats);
+  if (ratio >= 8.5) {
+    maxAwayDirect = clamp(Math.round(3 * Math.pow(8.5 / ratio, 1.2)), 0, 2);
+  } else if (ratio > 1.35) {
+    const awayFrac = clamp(Math.pow(1.35 / ratio, 2.35), 0.005, 1);
+    maxAwayDirect = Math.max(1, Math.round(maxAwayDirect * awayFrac));
+  }
+
+  let maxAwayBoughtTurnout = awayBoughtSeats;
+  if (awayBoughtSeats > 0) {
+    const awayResaleRatio = awayResalePriceRub / anchor;
+    if (awayResaleRatio >= 8.5) {
+      maxAwayBoughtTurnout = Math.min(awayBoughtSeats, 2);
+    } else if (awayResaleRatio > 1.45) {
+      maxAwayBoughtTurnout = Math.max(1, Math.round(awayBoughtSeats * clamp(Math.pow(1.45 / awayResaleRatio, 2.1), 0.01, 1)));
+    }
+  }
+
+  return {
+    ratio,
+    minWalkUpHome: Math.min(minWalkUpHome, maxWalkUpHome),
+    maxWalkUpHome,
+    maxAwayDirect,
+    maxAwayTotal: Math.min(awayQuotaSeats, maxAwayBoughtTurnout + maxAwayDirect),
+  };
 }
 
 export function computePreMatchPlanCosts(
@@ -884,15 +1173,24 @@ export function computePreMatchPlanCosts(
   const homeQuotaSeats = Math.max(100, capacity - awayQuotaSeats);
 
   const fairAnchor = getDefaultTicketPriceRub(comp, hComp);
-  const price = Math.max(50, Math.round(Number(plan.homeTicketPriceRub || fairAnchor)));
+  const price = clamp(Math.round(Number(plan.homeTicketPriceRub ?? fairAnchor)), 1, 100_000);
   const priceRatio = price / Math.max(100, fairAnchor);
 
   let priceFairnessLabel = "Рыночная цена";
-  if (priceRatio <= 0.65) priceFairnessLabel = "Очень доступная цена";
+  if (priceRatio <= 0.16) priceFairnessLabel = "Убыточный демпинг (ниже себестоимости)";
+  else if (priceRatio <= 0.65) priceFairnessLabel = "Очень доступная цена";
   else if (priceRatio <= 0.9) priceFairnessLabel = "Дружелюбная цена";
   else if (priceRatio <= 1.2) priceFairnessLabel = "Стандартная цена";
-  else if (priceRatio <= 1.65) priceFairnessLabel = "Повышенная цена";
-  else priceFairnessLabel = "Завышенная цена";
+  else if (priceRatio <= 1.75) priceFairnessLabel = "Повышенная цена";
+  else if (priceRatio <= 3.5) priceFairnessLabel = "Завышенная цена";
+  else if (priceRatio <= 8.0) priceFairnessLabel = "Очень высокая (низкий спрос)";
+  else priceFairnessLabel = "Заградительная цена (придут единицы)";
+
+  const homeBaseOrgCostRub = getBaseMatchOrgCostRub(comp, hComp, capacity);
+
+  const stCamp = getClubSeasonTicketCampaign(ctx, f.home, f.season || ctx.S());
+  const stApplies = doesSeasonTicketCoverFixture(stCamp, f, ctx.isFinalMatch(f));
+  const seasonPassHolders = stApplies && stCamp ? Math.min(homeQuotaSeats, stCamp.soldCount) : 0;
 
   let homeShowCostRub = 0;
   for (const actId of plan.showActivities || []) {
@@ -928,6 +1226,8 @@ export function computePreMatchPlanCosts(
     awayResalePriceRub: awayResale,
     awayBuyoutPct,
     awayBoughtSeats,
+    seasonPassHolders,
+    homeBaseOrgCostRub,
     homeShowCostRub,
     homeOutreachCostRub,
     awayBuyoutGrossRub,
@@ -943,6 +1243,18 @@ export function computePreMatchPlanCosts(
   };
 }
 
+function estimateSeasonPassTurnout(ctx: StadiumActivitiesServerContext, f: any, seasonPassHolders: number, isMatchOfTour: boolean): number {
+  if (seasonPassHolders <= 0) return 0;
+  const db = ctx.getDb();
+  const dv = db?.derbies?.find(
+    (d: any) => (d.a === f.home && d.b === f.away) || (d.a === f.away && d.b === f.home)
+  );
+  const isDerby = !!(dv && !dv.principled);
+  const r = seededRandFromStr(`st_turnout:${f.id}:${f.home}`);
+  const rate = clamp(0.81 + (isMatchOfTour || isDerby ? 0.09 : 0) + (r - 0.5) * 0.08, 0.72, 0.94);
+  return Math.max(1, Math.round(seasonPassHolders * rate));
+}
+
 export function previewMatchdayAttendance(
   ctx: StadiumActivitiesServerContext,
   f: any,
@@ -952,21 +1264,24 @@ export function previewMatchdayAttendance(
   const base = computePreMatchPlanCosts(ctx, f, plan);
   const evalRec = plan.aiEval || null;
 
-  // Before simulation, return clean known parameters (no deterministic +% predictions).
-  // Once AI evaluates the match (or during offline fallback settlement), exact turnout flows in.
   const homeFans = evalRec ? evalRec.homeFans : 0;
   const awayFans = evalRec ? evalRec.awayFans : 0;
   const totalAttendance = evalRec ? evalRec.totalAttendance : 0;
   const fillPct = base.capacity > 0 ? Math.min(100, Math.round((totalAttendance / base.capacity) * 100)) : 0;
 
+  const seasonPassAttendees = evalRec
+    ? Math.min(homeFans, estimateSeasonPassTurnout(ctx, f, base.seasonPassHolders, base.isMatchOfTheTour))
+    : 0;
+  const walkUpHomeFans = Math.max(0, homeFans - seasonPassAttendees);
+
   const awayBoughtSoldSeats = Math.min(awayFans, base.awayBoughtSeats);
   const awayDirectSoldSeats = Math.max(0, awayFans - base.awayBoughtSeats);
   const homeGateRevenueRub =
-    homeFans * base.homeTicketPriceRub +
+    walkUpHomeFans * base.homeTicketPriceRub +
     base.awayBoughtSeats * base.homeTicketPriceRub +
     awayDirectSoldSeats * base.homeTicketPriceRub;
 
-  const homeNetRub = homeGateRevenueRub - base.homeShowCostRub - base.homeOutreachCostRub;
+  const homeNetRub = homeGateRevenueRub - base.homeBaseOrgCostRub - base.homeShowCostRub - base.homeOutreachCostRub;
   const awayResaleRecoupRub = awayBoughtSoldSeats * base.awayResalePriceRub;
   const awayNetRub = awayResaleRecoupRub - base.awayBuyoutGrossRub - base.awayOutreachCostRub;
 
@@ -979,12 +1294,17 @@ export function previewMatchdayAttendance(
     totalAttendance,
     fillPct,
     homeTicketPriceRub: base.homeTicketPriceRub,
+    fairAnchorRub: base.fairAnchorRub,
     awayResalePriceRub: base.awayResalePriceRub,
     awayBuyoutPct: base.awayBuyoutPct,
     awayBoughtSeats: base.awayBoughtSeats,
     awayBoughtSoldSeats,
     awayDirectSoldSeats,
+    seasonPassHolders: base.seasonPassHolders,
+    seasonPassAttendees,
+    walkUpHomeFans,
     homeGateRevenueRub,
+    homeBaseOrgCostRub: base.homeBaseOrgCostRub,
     homeShowCostRub: base.homeShowCostRub,
     homeOutreachCostRub: base.homeOutreachCostRub,
     homeNetRub,
@@ -1022,21 +1342,60 @@ function buildOrganicOfflineAttendanceFallback(
   const isDerby = !!(dv && !dv.principled);
   const rH = seededRandFromStr(`fb_att_h:${f.id}:${Date.now()}`);
   const rA = seededRandFromStr(`fb_att_a:${f.id}:${Date.now()}`);
+
+  const seasonPassAttendees = Math.min(
+    base.homeQuotaSeats,
+    estimateSeasonPassTurnout(ctx, f, base.seasonPassHolders, base.isMatchOfTheTour)
+  );
+  const walkUpSeatsLeft = Math.max(0, base.homeQuotaSeats - seasonPassAttendees);
+  const bounds = computePriceDemandBounds(
+    base.homeTicketPriceRub,
+    base.fairAnchorRub,
+    walkUpSeatsLeft,
+    base.awayQuotaSeats,
+    base.awayBoughtSeats,
+    base.awayResalePriceRub
+  );
+
   const compBase = comp === "supercup" ? 0.8 : comp === "rpl" ? 0.56 : comp === "cup" ? 0.5 : comp === "fnl" ? 0.42 : 0.36;
   const occasion = (base.isMatchOfTheTour ? 0.14 : 0) + (isDerby ? 0.14 : 0) + (ctx.isFinalMatch(f) ? 0.2 : 0);
-  const homeFans = clamp(Math.round(base.homeQuotaSeats * clamp(compBase + occasion + (rH - 0.5) * 0.22, 0.22, 0.96)), Math.min(80, base.homeQuotaSeats), base.homeQuotaSeats);
-  const awayFans = clamp(Math.round(base.awayQuotaSeats * clamp(compBase * 0.8 + occasion + (rA - 0.5) * 0.26, 0.12, 0.98)), Math.min(15, base.awayQuotaSeats), base.awayQuotaSeats);
+  const rawPriceMod = bounds.ratio <= 0.35 ? 1.45 : bounds.ratio <= 0.8 ? 1.18 : bounds.ratio <= 1.25 ? 1.0 : Math.pow(1.25 / bounds.ratio, 2.2);
+
+  let walkUpHome = Math.round(walkUpSeatsLeft * clamp((compBase + occasion + (rH - 0.5) * 0.2) * rawPriceMod, 0.001, 0.98));
+  walkUpHome = clamp(walkUpHome, bounds.minWalkUpHome, bounds.maxWalkUpHome);
+  const homeFans = clamp(seasonPassAttendees + walkUpHome, 0, base.homeQuotaSeats);
+
+  const rawAwayDirect = Math.round(Math.max(0, base.awayQuotaSeats - base.awayBoughtSeats) * clamp((compBase * 0.78 + occasion + (rA - 0.5) * 0.22) * rawPriceMod, 0, 0.96));
+  const awayBoughtTurnout = base.awayBoughtSeats > 0
+    ? Math.round(base.awayBoughtSeats * clamp(0.75 + (rA - 0.5) * 0.2, 0.2, 0.98))
+    : 0;
+  const awayFans = clamp(
+    Math.min(bounds.maxAwayTotal, Math.min(bounds.maxAwayDirect, rawAwayDirect) + awayBoughtTurnout),
+    0,
+    base.awayQuotaSeats
+  );
+
   const totalAttendance = homeFans + awayFans;
   const fillPct = base.capacity > 0 ? Math.round((totalAttendance / base.capacity) * 100) : 0;
+
+  let atmosphereSummary = "Хорошая рабочая футбольная атмосфера на трибунах";
+  if (bounds.ratio >= 8.5 && seasonPassAttendees === 0) {
+    atmosphereSummary = `Из-за заградительной цены (${fmtRub(base.homeTicketPriceRub)}) трибуны практически пусты — на стадион пришли единицы зрителей.`;
+  } else if (bounds.ratio <= 0.2 && fillPct >= 80) {
+    atmosphereSummary = `Символическая цена билета (${fmtRub(base.homeTicketPriceRub)}) собрала почти полные трибуны, но выручка не покрывает расходы арены.`;
+  } else if (fillPct >= 80) {
+    atmosphereSummary = "Живой полный стадион и плотная шумовая поддержка обеих сторон";
+  } else if (fillPct < 20) {
+    atmosphereSummary = "Редкие зрители на трибунах, на пустом стадионе отчётливо слышен каждый подсказ с бровки";
+  } else if (fillPct < 52) {
+    atmosphereSummary = "Спокойные трибуны, отчётливо слышны подсказки с бровки";
+  }
+
   return {
     totalAttendance,
     awayFans,
     homeFans,
-    atmosphereSummary: fillPct >= 80
-      ? "Живой полный стадион и плотная шумовая поддержка обеих сторон"
-      : fillPct >= 52
-        ? "Хорошая рабочая футбольная атмосфера на трибунах"
-        : "Спокойные трибуны, отчётливо слышны подсказки с бровки",
+    atmosphereSummary,
     source: "fallback",
     evaluatedAt: new Date().toISOString(),
   };
@@ -1055,18 +1414,36 @@ export function saveFixtureStadiumAiEvalFromMatch(
 
   const rawTotal = Number(rawEval.totalAttendance ?? rawEval.total_attendance ?? rawEval.attendance);
   const rawAway = Number(rawEval.awayFans ?? rawEval.away_fans ?? rawEval.awayAttendance);
-  if (!Number.isFinite(rawTotal) || rawTotal <= 0) return null;
+  if (!Number.isFinite(rawTotal) || rawTotal < 0) return null;
+
+  const seasonPassAttendees = Math.min(
+    base.homeQuotaSeats,
+    estimateSeasonPassTurnout(ctx, f, base.seasonPassHolders, base.isMatchOfTheTour)
+  );
+  const walkUpSeatsLeft = Math.max(0, base.homeQuotaSeats - seasonPassAttendees);
+  const bounds = computePriceDemandBounds(
+    base.homeTicketPriceRub,
+    base.fairAnchorRub,
+    walkUpSeatsLeft,
+    base.awayQuotaSeats,
+    base.awayBoughtSeats,
+    base.awayResalePriceRub
+  );
 
   const clampedTotal = clamp(Math.round(rawTotal), 0, base.capacity);
-  const awayFans = Number.isFinite(rawAway) && rawAway >= 0
-    ? clamp(Math.round(rawAway), 0, Math.min(base.awayQuotaSeats, clampedTotal))
-    : clamp(Math.round(Math.min(base.awayQuotaSeats, clampedTotal * 0.06)), 0, Math.min(base.awayQuotaSeats, clampedTotal));
-  const homeFans = clamp(clampedTotal - awayFans, 0, base.homeQuotaSeats);
+  const rawAwayVal = Number.isFinite(rawAway) && rawAway >= 0
+    ? Math.round(rawAway)
+    : Math.round(Math.min(base.awayQuotaSeats, clampedTotal * 0.06));
+  const awayFans = clamp(rawAwayVal, 0, Math.min(base.awayQuotaSeats, bounds.maxAwayTotal, clampedTotal));
+
+  const rawHomeVal = Math.max(0, clampedTotal - awayFans);
+  // Enforce walk-up price elasticity while preserving already-paid season-ticket turnout
+  const walkUpRaw = Math.max(0, rawHomeVal - seasonPassAttendees);
+  const walkUpClamped = clamp(walkUpRaw, bounds.minWalkUpHome, bounds.maxWalkUpHome);
+  const homeFans = clamp(seasonPassAttendees + walkUpClamped, 0, base.homeQuotaSeats);
   const totalAttendance = homeFans + awayFans;
 
   const cleanText = (v: any, maxLen = 240) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, maxLen);
-  const rawHDelta = Number(rawEval.homeFanDelta ?? rawEval.home_fan_delta);
-  const rawADelta = Number(rawEval.awayFanDelta ?? rawEval.away_fan_delta);
 
   const rec: StadiumAiEvalRecord = {
     totalAttendance,
@@ -1075,8 +1452,8 @@ export function saveFixtureStadiumAiEvalFromMatch(
     atmosphereSummary: cleanText(rawEval.atmosphereSummary ?? rawEval.atmosphere_summary ?? rawEval.atmosphere, 260) || "Живая атмосфера матча на трибунах",
     homeCrowdNote: cleanText(rawEval.homeCrowdNote ?? rawEval.home_crowd_note, 180) || undefined,
     awayCrowdNote: cleanText(rawEval.awayCrowdNote ?? rawEval.away_crowd_note, 180) || undefined,
-    homeFanDelta: Number.isFinite(rawHDelta) ? +clamp(rawHDelta, -3.5, 4.5).toFixed(1) : null,
-    awayFanDelta: Number.isFinite(rawADelta) ? +clamp(rawADelta, -2.5, 4.0).toFixed(1) : null,
+    homeFanDelta: null,
+    awayFanDelta: null,
     source: "ai",
     evaluatedAt: new Date().toISOString(),
   };
@@ -1138,6 +1515,8 @@ export function buildStadiumMatchImpact(ctx: StadiumActivitiesServerContext, f: 
     homeTicketPriceRub: base.homeTicketPriceRub,
     fairAnchorRub: base.fairAnchorRub,
     priceFairnessLabel: base.priceFairnessLabel,
+    homeBaseOrgCostRub: base.homeBaseOrgCostRub,
+    seasonPassHolders: base.seasonPassHolders,
     awayBuyoutPct: base.awayBuyoutPct,
     awayBoughtSeats: base.awayBoughtSeats,
     awayResalePriceRub: base.awayResalePriceRub,
@@ -1193,13 +1572,19 @@ export function settleMatchdayStadium(
   const totalAttendance = homeFans + awayFans;
   const fillPct = base.capacity > 0 ? Math.min(100, Math.round((totalAttendance / base.capacity) * 100)) : 0;
 
+  const seasonPassAttendees = Math.min(
+    homeFans,
+    estimateSeasonPassTurnout(ctx, f, base.seasonPassHolders, base.isMatchOfTheTour)
+  );
+  const walkUpHomeFans = Math.max(0, homeFans - seasonPassAttendees);
+
   const awayBoughtSoldSeats = Math.min(awayFans, base.awayBoughtSeats);
   const awayDirectSoldSeats = Math.max(0, awayFans - base.awayBoughtSeats);
   const homeGateRevenueRub =
-    homeFans * base.homeTicketPriceRub +
+    walkUpHomeFans * base.homeTicketPriceRub +
     base.awayBoughtSeats * base.homeTicketPriceRub +
     awayDirectSoldSeats * base.homeTicketPriceRub;
-  const homeNetRub = homeGateRevenueRub - base.homeShowCostRub - base.homeOutreachCostRub;
+  const homeNetRub = homeGateRevenueRub - base.homeBaseOrgCostRub - base.homeShowCostRub - base.homeOutreachCostRub;
   const awayResaleRecoupRub = awayBoughtSoldSeats * base.awayResalePriceRub;
   const awayNetRub = awayResaleRecoupRub - base.awayBuyoutGrossRub - base.awayOutreachCostRub;
 
@@ -1240,12 +1625,17 @@ export function settleMatchdayStadium(
     totalAttendance,
     fillPct,
     homeTicketPriceRub: base.homeTicketPriceRub,
+    fairAnchorRub: base.fairAnchorRub,
     awayResalePriceRub: base.awayResalePriceRub,
     awayBuyoutPct: base.awayBuyoutPct,
     awayBoughtSeats: base.awayBoughtSeats,
     awayBoughtSoldSeats,
     awayDirectSoldSeats,
+    seasonPassHolders: base.seasonPassHolders,
+    seasonPassAttendees,
+    walkUpHomeFans,
     homeGateRevenueRub,
+    homeBaseOrgCostRub: base.homeBaseOrgCostRub,
     homeShowCostRub: base.homeShowCostRub,
     homeOutreachCostRub: base.homeOutreachCostRub,
     homeNetRub,
@@ -1287,10 +1677,17 @@ export function settleMatchdayStadium(
     pct: settlement.fillPct,
     homeFans: settlement.homeFans,
     awayFans: settlement.awayFans,
+    seasonPassHolders: settlement.seasonPassHolders,
+    seasonPassAttendees: settlement.seasonPassAttendees,
+    walkUpHomeFans: settlement.walkUpHomeFans,
     ticketPriceRub: settlement.homeTicketPriceRub,
     awayResalePriceRub: settlement.awayResalePriceRub,
     awayQuotaPct: settlement.quotaRule.effectiveAwayQuotaPct,
     awayBuyoutPct: settlement.awayBuyoutPct,
+    homeBaseOrgCostRub: settlement.homeBaseOrgCostRub,
+    homeGateRevenueRub: settlement.homeGateRevenueRub,
+    homeNetRub: settlement.homeNetRub,
+    homeNetEur: settlement.homeNetEur,
     showHighlights: settlement.showHighlights,
     showItems: settlement.showItems,
     atmosphereLabel: settlement.atmosphereLabel,
@@ -1316,15 +1713,16 @@ export function settleMatchdayStadium(
     const newH = oldH + deltaH;
     hTeam.budget = newH;
     const matchDateStr = String(f.realDate || f.date || settledAt.slice(0, 10));
+    const extraShowCost = settlement.homeShowCostRub + settlement.homeOutreachCostRub;
     db.budgetHistory.push({
       id: ctx.uid(),
       teamId: hTeam.id,
       type: "stadium_matchday",
-      typeLabel: "Билеты и шоу на стадионе",
+      typeLabel: "Билеты и организация матча",
       amount: deltaH,
       oldBudget: oldH,
       newBudget: newH,
-      description: `Матч ${hName} — ${aName}: ${fmtNumRu(settlement.totalAttendance)} зрит. (${settlement.fillPct}%), выручка ${fmtRub(settlement.homeGateRevenueRub)}${settlement.homeShowCostRub + settlement.homeOutreachCostRub > 0 ? `, шоу/акции −${fmtRub(settlement.homeShowCostRub + settlement.homeOutreachCostRub)}` : ""}`,
+      description: `Матч ${hName} — ${aName}: ${fmtNumRu(settlement.totalAttendance)} зрит. (${settlement.fillPct}%${settlement.seasonPassAttendees > 0 ? `, аб. ${fmtNumRu(settlement.seasonPassAttendees)}` : ""}), разовые сборы ${fmtRub(settlement.homeGateRevenueRub)}, баз. орг. −${fmtRub(settlement.homeBaseOrgCostRub)}${extraShowCost > 0 ? `, шоу/акции −${fmtRub(extraShowCost)}` : ""}`,
       date: matchDateStr,
       timestamp: settledAt,
       season: String(f.season || ctx.S()),
@@ -1594,6 +1992,7 @@ export function getClubMatchdayHub(ctx: StadiumActivitiesServerContext, teamId: 
     budgetEur: Math.round(Number(teamObj.budget || 0)),
     rubPerEur: RUB_PER_EUR,
     fanRating: getClubFanRatingSummary(ctx, teamId),
+    seasonTicket: getClubSeasonTicketState(ctx, teamId),
     upcoming,
     recentSettled,
     motNeedActionCount,
@@ -1990,8 +2389,8 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
 
       if (b.homeTicketPriceRub !== undefined) {
         const p = Math.round(Number(b.homeTicketPriceRub));
-        if (!Number.isFinite(p) || p < 100 || p > 5000) {
-          return ctx.fail(res, "Укажите среднюю цену билета от 100 ₽ до 5 000 ₽", 400);
+        if (!Number.isFinite(p) || p < 1 || p > 100_000) {
+          return ctx.fail(res, "Укажите среднюю цену билета от 1 ₽ до 100 000 ₽", 400);
         }
         plan.homeTicketPriceRub = p;
         // Clamp away resale price so it never exceeds host average price
@@ -2118,6 +2517,87 @@ export function registerStadiumActivitiesRoutes(app: Express, ctx: StadiumActivi
       });
     } catch (err: any) {
       return ctx.fail(res, err?.message || "Ошибка оформления гостевых билетов", 500);
+    }
+  });
+
+  // Launch Season Ticket ("Абонементы") campaign for current season
+  app.post("/api/club/stadium/season-tickets", ctx.needClub, (req: any, res: Response) => {
+    try {
+      const b = req.body || {};
+      const db = ctx.getDb();
+      ensureStadiumActivitiesDb(db);
+      const tObj = ctx.team(req.tid);
+      if (!tObj) return ctx.fail(res, "Клуб не найден", 404);
+
+      const stState = getClubSeasonTicketState(ctx, req.tid);
+      if (!stState) return ctx.fail(res, "Не удалось определить параметры арены клуба", 400);
+      if (stState.launched) {
+        return ctx.fail(res, "Продажа абонементов на этот сезон уже запущена для вашего клуба.", 400);
+      }
+
+      const priceRub = Math.round(Number(b.priceRub));
+      if (!Number.isFinite(priceRub) || priceRub < 1 || priceRub > 500_000) {
+        return ctx.fail(res, "Укажите цену абонемента от 1 ₽ до 500 000 ₽", 400);
+      }
+      const quotaPct = clamp(Math.round(Number(b.quotaPct ?? 25)), 5, stState.maxAllowedQuotaPct);
+      const includeCup = !!b.includeCup;
+
+      const demand = evaluateSeasonTicketDemand(ctx, req.tid, { priceRub, quotaPct, includeCup });
+      if (!demand) return ctx.fail(res, "Не удалось рассчитать спрос на абонементы", 400);
+
+      const key = `${stState.season}:${req.tid}`;
+      const nowIso = new Date().toISOString();
+      const gameDate = ctx.getCurrentGameDate ? ctx.getCurrentGameDate() : nowIso.slice(0, 10);
+
+      const campaign: SeasonTicketCampaignRecord = {
+        key,
+        teamId: req.tid,
+        season: stState.season,
+        comp: stState.comp,
+        capacity: stState.capacity,
+        homeQuotaSeats: stState.homeQuotaSeats,
+        quotaPct,
+        maxQuotaSeats: demand.maxQuotaSeats,
+        priceRub,
+        fairPassAnchorRub: stState.fairPassAnchorRub,
+        includeCup,
+        homeLeagueMatchesCount: Math.max(1, stState.remainingHomeLeagueMatches || stState.totalHomeLeagueMatches),
+        soldCount: demand.soldCount,
+        grossRevenueRub: demand.grossRevenueRub,
+        grossRevenueEur: demand.grossRevenueEur,
+        demandSummary: demand.demandSummary,
+        launched: true,
+        launchedAt: nowIso,
+      };
+
+      db.clubSeasonTickets[key] = campaign;
+
+      const oldB = Math.round(Number(tObj.budget || 0));
+      const newB = oldB + campaign.grossRevenueEur;
+      tObj.budget = newB;
+
+      db.budgetHistory.push({
+        id: ctx.uid(),
+        teamId: tObj.id,
+        type: "stadium_season_tickets",
+        typeLabel: "Сезонные абонементы",
+        amount: campaign.grossRevenueEur,
+        oldBudget: oldB,
+        newBudget: newB,
+        description: `Продажа абонементов на сезон: продано ${fmtNumRu(campaign.soldCount)} шт. из квоты ${fmtNumRu(campaign.maxQuotaSeats)} (${quotaPct}%) по ${fmtRub(priceRub)} — всего ${fmtRub(campaign.grossRevenueRub)}`,
+        date: gameDate,
+        timestamp: nowIso,
+        season: stState.season,
+      });
+
+      ctx.save();
+      res.json({
+        ok: 1,
+        campaign,
+        hub: getClubMatchdayHub(ctx, req.tid),
+      });
+    } catch (err: any) {
+      return ctx.fail(res, err?.message || "Ошибка запуска продажи абонементов", 500);
     }
   });
 }

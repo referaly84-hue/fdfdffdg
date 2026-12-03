@@ -174,13 +174,46 @@ const COMM_DRAFT: {
   lastCreatedId: "",
 };
 
+const ST_DRAFT: {
+  teamId: string;
+  priceRub: number;
+  quotaPct: number;
+  includeCup: boolean;
+} = {
+  teamId: "",
+  priceRub: 0,
+  quotaPct: 25,
+  includeCup: false,
+};
+
+function getClientBaseOrgCostRub(comp: string, capacity: number): number {
+  const cap = Math.max(500, Math.round(Number(capacity || 15000)));
+  const c = String(comp || "rpl").toLowerCase();
+  let fixed = 120_000;
+  let perSeat = 112;
+  if (c === "supercup") {
+    fixed = 2_200_000;
+    perSeat = 150;
+  } else if (c === "rpl") {
+    fixed = 1_800_000;
+    perSeat = 145;
+  } else if (c === "cup") {
+    fixed = 900_000;
+    perSeat = 125;
+  } else if (c === "fnl") {
+    fixed = 450_000;
+    perSeat = 118;
+  }
+  return Math.round((fixed + cap * perSeat) / 1000) * 1000;
+}
+
 function computeClientKnownParams(hub: any, fxItem: any, draft: any) {
   const f = fxItem.forecast || {};
   const qr = f.quotaRule || {};
   const capacity = Number(f.capacity || 15000);
   const comp = String(fxItem.comp || "rpl").toLowerCase();
   const isNeutral = qr.ruleCode === "neutral_50";
-  const price = Math.max(100, Math.min(5000, Math.round(Number(draft.homeTicketPriceRub ?? f.homeTicketPriceRub ?? 1400))));
+  const price = Math.max(1, Math.min(100_000, Math.round(Number(draft.homeTicketPriceRub ?? f.homeTicketPriceRub ?? 1400))));
   const rubPerEur = Number(hub?.rubPerEur || 105);
 
   const effAwayPct = isNeutral ? 50 : comp === "rpl" ? 7 : 10;
@@ -188,6 +221,9 @@ function computeClientKnownParams(hub: any, fxItem: any, draft: any) {
     ? Math.floor(capacity * 0.5)
     : Math.max(40, Math.round(capacity * (effAwayPct / 100)));
   const homeQuotaSeats = Math.max(100, capacity - awayQuotaSeats);
+
+  const homeBaseOrgCostRub = Number(f.homeBaseOrgCostRub || getClientBaseOrgCostRub(comp, capacity));
+  const seasonPassHolders = Number(f.seasonPassHolders || 0);
 
   const shows = hub?.catalog?.shows || [];
   const outreach = hub?.catalog?.outreach || [];
@@ -207,14 +243,17 @@ function computeClientKnownParams(hub: any, fxItem: any, draft: any) {
     if (it) awayOutCost += Number(it.costRub || 0);
   }
 
-  const defAnchor = Number(hub?.catalog?.defaultTicketPriceRub || 1000);
+  const defAnchor = Number(f.fairAnchorRub || hub?.catalog?.defaultTicketPriceRub || 1000);
   const ratio = price / Math.max(100, defAnchor);
   let priceLabel = "Рыночная цена";
-  if (ratio <= 0.65) priceLabel = "Очень доступная цена";
+  if (ratio <= 0.16) priceLabel = "Убыточный демпинг (ниже себестоимости)";
+  else if (ratio <= 0.65) priceLabel = "Очень доступная цена";
   else if (ratio <= 0.9) priceLabel = "Дружелюбная цена";
   else if (ratio <= 1.2) priceLabel = "Стандартная цена";
-  else if (ratio <= 1.65) priceLabel = "Повышенная цена";
-  else priceLabel = "Завышенная цена";
+  else if (ratio <= 1.75) priceLabel = "Повышенная цена";
+  else if (ratio <= 3.5) priceLabel = "Завышенная цена";
+  else if (ratio <= 8.0) priceLabel = "Очень высокая (низкий спрос)";
+  else priceLabel = "Заградительная цена (придут единицы)";
 
   const effBuyoutPct = Math.max(0, Math.min(100, Number(draft.awayBuyoutPct || 0)));
   const awayBoughtSeats = Math.round(awayQuotaSeats * (effBuyoutPct / 100));
@@ -222,8 +261,13 @@ function computeClientKnownParams(hub: any, fxItem: any, draft: any) {
   const discountRub = awayBoughtSeats > 0 ? Math.max(0, price - resalePrice) : 0;
 
   const awayBuyoutGrossRub = awayBoughtSeats * price;
-  const homeOutlayRub = showCostRub + homeOutCost;
+  const homeShowAndOutRub = showCostRub + homeOutCost;
+  const homeOutlayRub = homeBaseOrgCostRub + homeShowAndOutRub;
   const awayMaxOutlayRub = awayBuyoutGrossRub + awayOutCost;
+
+  const maxWalkUpPaidSeats = Math.max(0, capacity - seasonPassHolders);
+  const maxPossibleGateAtSelloutRub = maxWalkUpPaidSeats * price;
+  const isGuaranteedDumpingLoss = maxPossibleGateAtSelloutRub < homeOutlayRub;
 
   const actCount = (draft.showActivities || []).length;
   const motReady = !fxItem.isMatchOfTheTour || actCount >= 2 || (actCount >= 1 && (draft.homeOutreach || []).length >= 1);
@@ -234,11 +278,19 @@ function computeClientKnownParams(hub: any, fxItem: any, draft: any) {
     awayQuotaSeats,
     homeQuotaSeats,
     price,
+    defAnchor,
+    ratio,
     priceLabel,
+    rubPerEur,
+    seasonPassHolders,
+    homeBaseOrgCostRub,
     showCostRub,
     homeOutCost,
+    homeShowAndOutRub,
     homeOutlayRub,
     homeOutlayEur: Math.round(homeOutlayRub / rubPerEur),
+    maxPossibleGateAtSelloutRub,
+    isGuaranteedDumpingLoss,
     effBuyoutPct,
     awayBoughtSeats,
     resalePrice,
@@ -761,7 +813,15 @@ async function renderClubStadiumTab(
     const qr = selectedFx.forecast?.quotaRule || {};
 
     if (selectedFx.role === "home") {
-      const defAvgRub = Number(hub?.catalog?.defaultTicketPriceRub || (comp === "rpl" ? 1400 : comp === "cup" ? 800 : 500));
+      const defAvgRub = Number(est.defAnchor || hub?.catalog?.defaultTicketPriceRub || (comp === "rpl" ? 1400 : comp === "cup" ? 800 : 500));
+      const priceEurText = (est.price / est.rubPerEur).toFixed(est.price < 500 ? 2 : 1).replace(/\.0$/, "");
+      const presetPrices = [
+        { lbl: `1 € (${est.rubPerEur} ₽)`, val: est.rubPerEur },
+        { lbl: "500 ₽", val: 500 },
+        { lbl: `Рынок (${saRub(defAvgRub)})`, val: defAvgRub },
+        { lbl: "10 000 ₽", val: 10000 },
+        { lbl: "50 000 ₽", val: 50000 },
+      ];
 
       editorHost.innerHTML = `
         ${selectedFx.isMatchOfTheTour ? `
@@ -785,22 +845,41 @@ async function renderClubStadiumTab(
           <div style="display:flex;flex-direction:column;gap:12px">
             <div class="sa-section">
               <div class="sa-sec-hdr">
-                <span>🎟️ Средняя цена билета на матч (₽) и квота гостей</span>
+                <span>🎟️ Цена билета на матч (задаёт клуб в ₽ или €) и квота гостей</span>
                 <span class="small muted">${saEsc(est.priceLabel)}</span>
               </div>
-              <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
-                <div style="flex:1;min-width:210px">
-                  <label class="small muted" style="display:block;margin-bottom:4px">Единая средняя цена по стадиону (без деления по секторам):</label>
-                  <input id="sa_home_price_range" type="range" min="100" max="5000" step="50" value="${Math.min(5000, Math.max(100, draft.homeTicketPriceRub))}" ${lockDisabled} style="width:100%;accent-color:#0d2f21">
+              <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-bottom:8px">
+                <div style="flex:1;min-width:190px">
+                  <label class="small muted" style="display:block;margin-bottom:4px">Быстрый ползунок (1 – 15 000 ₽):</label>
+                  <input id="sa_home_price_range" type="range" min="1" max="15000" step="10" value="${Math.min(15000, Math.max(1, draft.homeTicketPriceRub))}" ${lockDisabled} style="width:100%;accent-color:#0d2f21">
                 </div>
-                <div style="width:135px">
-                  <label class="small muted" style="display:block;margin-bottom:3px">Сумма в ₽</label>
-                  <input id="sa_home_price" type="number" min="100" max="5000" step="50" value="${draft.homeTicketPriceRub}" ${lockDisabled} style="width:100%;font-weight:800" class="sa-num">
+                <div style="width:125px">
+                  <label class="small muted" style="display:block;margin-bottom:3px">Цена в ₽</label>
+                  <input id="sa_home_price" type="number" min="1" max="100000" step="1" value="${draft.homeTicketPriceRub}" ${lockDisabled} style="width:100%;font-weight:800" class="sa-num">
+                </div>
+                <div style="width:110px">
+                  <label class="small muted" style="display:block;margin-bottom:3px">В € (курс ${est.rubPerEur})</label>
+                  <input id="sa_home_price_eur" type="number" min="0.01" max="952" step="0.5" value="${priceEurText}" ${lockDisabled} style="width:100%;font-weight:700" class="sa-num">
                 </div>
               </div>
-              <div class="small muted" style="margin-bottom:8px">
-                Среднерыночный ориентир для турнира — <b>${saRub(defAvgRub)}</b> (без разделения на фанатские/VIP-тарифы).
+              <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">
+                ${presetPrices.map((p) => `<button type="button" class="sa-preset-btn ${Number(est.price) === p.val ? "on" : ""}" data-price-preset="${p.val}" ${lockDisabled}>${saEsc(p.lbl)}</button>`).join("")}
               </div>
+              <div class="small muted" style="margin-bottom:6px">
+                Среднерыночный ориентир для турнира — <b>${saRub(defAvgRub)}</b> (≈ ${saEur(Math.round(defAvgRub / est.rubPerEur))}). Вы можете поставить любую цену от 1 ₽ до 100 000 ₽.
+              </div>
+
+              ${est.isGuaranteedDumpingLoss ? `
+                <div class="sa-rule-box" style="background:#fef2f2;border-color:#fca5a5;color:#991b1b;margin-top:6px">
+                  <b>Внимание — плановый минус!</b> Даже при полном стадионе максимальная выручка с разовых билетов (${saRub(est.maxPossibleGateAtSelloutRub)}) меньше расходов на базовую организацию матча и шоу (${saRub(est.homeOutlayRub)}). Клуб гарантированно уйдёт в минус.
+                </div>
+              ` : ""}
+
+              ${est.ratio >= 4.0 ? `
+                <div class="sa-rule-box" style="background:#fffbeb;border-color:#fcd34d;color:#92400e;margin-top:6px">
+                  <b>Заградительная цена (в ${est.ratio.toFixed(1)}× выше рынка):</b> разовые билеты по такой цене купят буквально пару человек${est.seasonPassHolders > 0 ? `, на трибуны придут в основном владельцы заранее купленных абонементов (${saNum(est.seasonPassHolders)} чел.)` : ""}.
+                </div>
+              ` : ""}
 
               <div class="sa-rule-box" style="background:#f0fdf4;border-color:#86efac;color:#14532d;margin-top:8px">
                 <b>${saEsc(qr.ruleLabel || (comp === "rpl" ? "РПЛ: квота гостей всегда 7%" : "Кубок / ФНЛ: квота гостей всегда 10%"))}</b><br>
@@ -880,7 +959,7 @@ async function renderClubStadiumTab(
 
           <div class="sa-summary-box">
             <div class="sa-sec-hdr" style="margin-bottom:6px">
-              <span>📋 Параметры матча на арене</span>
+              <span>📋 Параметры и расходы матча</span>
               <span class="small muted sa-num">${saNum(est.capacity)} мест</span>
             </div>
             <div style="font-size:12.5px;color:#334155;margin-bottom:8px">
@@ -888,15 +967,17 @@ async function renderClubStadiumTab(
             </div>
             <div class="sa-stat-row"><span>Домашние трибуны (${100 - est.effAwayPct}%)</span><b class="sa-num">${saNum(est.homeQuotaSeats)} мест</b></div>
             <div class="sa-stat-row"><span>Гостевая квота (${est.effAwayPct}%)</span><b class="sa-num">${saNum(est.awayQuotaSeats)} мест</b></div>
-            <div class="sa-stat-row"><span>Средняя цена билета</span><b class="sa-num">${saRub(est.price)}</b></div>
-            <div class="sa-stat-row"><span>Выбрано шоу-активностей</span><b class="sa-num">${est.actCount} · ${saRub(est.showCostRub)}</b></div>
-            <div class="sa-stat-row"><span>Акции привлечения зрителей</span><b class="sa-num">${(draft.homeOutreach || []).length} · ${saRub(est.homeOutCost)}</b></div>
+            ${est.seasonPassHolders > 0 ? `<div class="sa-stat-row"><span>Абонементы на этом матче</span><b class="sa-num" style="color:#15803d">${saNum(est.seasonPassHolders)} чел. (оплачены заранее)</b></div>` : ""}
+            <div class="sa-stat-row"><span>Цена разового билета</span><b class="sa-num">${saRub(est.price)} <span class="muted small">(≈ ${priceEurText} €)</span></b></div>
+            <div class="sa-stat-row"><span>Базовая организация матча (охрана, арена, коммуналка)</span><b class="sa-num" style="color:#b91c1c">−${saRub(est.homeBaseOrgCostRub)}</b></div>
+            <div class="sa-stat-row"><span>Предматчевое шоу (${est.actCount})</span><b class="sa-num" style="${est.showCostRub > 0 ? "color:#b91c1c" : ""}">${est.showCostRub > 0 ? `−${saRub(est.showCostRub)}` : "0 ₽"}</b></div>
+            <div class="sa-stat-row"><span>Акции привлечения (${(draft.homeOutreach || []).length})</span><b class="sa-num" style="${est.homeOutCost > 0 ? "color:#b91c1c" : ""}">${est.homeOutCost > 0 ? `−${saRub(est.homeOutCost)}` : "0 ₽"}</b></div>
             <div class="sa-stat-row" style="border-top:2px solid #cbd5e1;margin-top:4px;padding-top:8px">
-              <b>Расходы на организацию</b>
-              <b class="sa-num" style="color:${est.homeOutlayRub > 0 ? "#b91c1c" : "#334155"};font-size:14.5px">${est.homeOutlayRub > 0 ? `−${saRub(est.homeOutlayRub)}` : "0 ₽"} <span class="muted small">(${saEur(-est.homeOutlayEur)})</span></b>
+              <b>Обязательные расходы матча</b>
+              <b class="sa-num" style="color:#b91c1c;font-size:14.5px">−${saRub(est.homeOutlayRub)} <span class="muted small">(${saEur(-est.homeOutlayEur)})</span></b>
             </div>
             <div class="sa-rule-box" style="margin-top:10px;background:#f8fafc;border-color:#cbd5e1;color:#334155">
-              Посещаемость и выручку от билетов определит симуляция матча. На <b>Народный рейтинг</b> влияет только работа с обществом вне поля (вкладка «Общество и будни»).
+              Посещаемость и чистый баланс определит симуляция матча (сборы от разовых билетов минус базовая организация и шоу). На <b>Народный рейтинг</b> влияет только работа вне поля.
             </div>
             ${draft.awayBuyoutPct > 0 ? `
               <div class="sa-rule-box" style="margin-top:10px;background:#eff6ff;border-color:#93c5fd;color:#1e3a8a">
@@ -906,29 +987,47 @@ async function renderClubStadiumTab(
             <div style="margin-top:12px">
               ${selectedFx.locked
                 ? `<div class="tag" style="width:100%;justify-content:center;background:#fee2e2;color:#991b1b">🔒 ${saEsc(selectedFx.lockReason || "Правки закрыты")}</div>`
-                : `<button type="button" class="btn" id="sa_save_home" style="width:100%;padding:10px 14px;font-weight:700">💾 Сохранить билеты, квоту и шоу</button>`}
+                : `<button type="button" class="btn" id="sa_save_home" style="width:100%;padding:10px 14px;font-weight:700">💾 Сохранить цену билета и программу</button>`}
             </div>
           </div>
         </div>
       `;
 
       const priceInp = editorHost.querySelector("#sa_home_price") as HTMLInputElement | null;
+      const priceEurInp = editorHost.querySelector("#sa_home_price_eur") as HTMLInputElement | null;
       const priceRange = editorHost.querySelector("#sa_home_price_range") as HTMLInputElement | null;
       if (priceInp) {
         priceInp.onchange = () => {
-          draft.homeTicketPriceRub = Math.max(100, Math.min(5000, Math.round(Number(priceInp.value || 1400))));
+          draft.homeTicketPriceRub = Math.max(1, Math.min(100_000, Math.round(Number(priceInp.value || defAvgRub))));
+          paintEditor();
+        };
+      }
+      if (priceEurInp) {
+        priceEurInp.onchange = () => {
+          const eurVal = Math.max(0.01, Math.min(952, Number(priceEurInp.value || 1)));
+          draft.homeTicketPriceRub = Math.max(1, Math.min(100_000, Math.round(eurVal * est.rubPerEur)));
           paintEditor();
         };
       }
       if (priceRange) {
         priceRange.onchange = () => {
-          draft.homeTicketPriceRub = Math.max(100, Math.min(5000, Math.round(Number(priceRange.value || 1400))));
+          draft.homeTicketPriceRub = Math.max(1, Math.min(100_000, Math.round(Number(priceRange.value || defAvgRub))));
           paintEditor();
         };
         priceRange.oninput = () => {
           if (priceInp) priceInp.value = priceRange.value;
+          if (priceEurInp) {
+            const v = Number(priceRange.value || 0);
+            priceEurInp.value = (v / est.rubPerEur).toFixed(v < 500 ? 2 : 1).replace(/\.0$/, "");
+          }
         };
       }
+      editorHost.querySelectorAll("[data-price-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          draft.homeTicketPriceRub = Math.max(1, Math.min(100_000, Number((btn as HTMLElement).dataset.pricePreset || defAvgRub)));
+          paintEditor();
+        });
+      });
       editorHost.querySelector("#sa_btn_mot_pack")?.addEventListener("click", () => {
         for (const id of ["banners_tifo", "lights_pyro", ...(comp === "rpl" || comp === "cup" || comp === "supercup" ? ["star_concert"] : [])]) {
           if (!draft.showActivities.includes(id)) draft.showActivities.push(id);
@@ -988,7 +1087,7 @@ async function renderClubStadiumTab(
               homeOutreach: draft.homeOutreach,
               homeAppealText: draft.homeAppealText,
             }),
-          "План стадиона, билеты и шоу сохранены!"
+          "Цена билетов, расходы и программа матча сохранены!"
         );
         if (res?.hub) {
           clubData.stadiumMatchday = res.hub;
@@ -1029,10 +1128,10 @@ async function renderClubStadiumTab(
                     <label class="small" style="font-weight:700;color:#14532d">💸 Цена перепродажи своим болельщикам (₽):</label>
                     <b class="sa-num" style="color:#15803d">${saRub(draft.awayResalePriceRub)} ${discountRub > 0 ? `(дешевле на ${saRub(discountRub)}!)` : "(без скидки)"}</b>
                   </div>
-                  <input id="sa_away_resale" type="range" min="0" max="${hostPrice}" step="50" value="${Math.min(hostPrice, Number(draft.awayResalePriceRub || 0))}" ${lockDisabled} style="width:100%;accent-color:#0d2f21">
+                  <input id="sa_away_resale" type="range" min="0" max="${hostPrice}" step="${hostPrice <= 200 ? 1 : 50}" value="${Math.min(hostPrice, Number(draft.awayResalePriceRub || 0))}" ${lockDisabled} style="width:100%;accent-color:#0d2f21">
                   <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">
                     <button type="button" class="sa-preset-btn ${draft.awayResalePriceRub === 0 ? "on" : ""}" data-resale-rub="0" ${lockDisabled}>0 ₽ (бесплатный выезд!)</button>
-                    <button type="button" class="sa-preset-btn ${draft.awayResalePriceRub === Math.round((hostPrice * 0.5) / 50) * 50 ? "on" : ""}" data-resale-rub="${Math.round((hostPrice * 0.5) / 50) * 50}" ${lockDisabled}>Полцены (${saRub(Math.round((hostPrice * 0.5) / 50) * 50)})</button>
+                    <button type="button" class="sa-preset-btn ${draft.awayResalePriceRub === Math.round(hostPrice * 0.5) ? "on" : ""}" data-resale-rub="${Math.round(hostPrice * 0.5)}" ${lockDisabled}>Полцены (${saRub(Math.round(hostPrice * 0.5))})</button>
                     <button type="button" class="sa-preset-btn ${draft.awayResalePriceRub === hostPrice ? "on" : ""}" data-resale-rub="${hostPrice}" ${lockDisabled}>По номиналу (${saRub(hostPrice)})</button>
                   </div>
                 </div>
@@ -1143,14 +1242,23 @@ async function renderClubStadiumTab(
     }
   };
 
+  const stState = hub?.seasonTicket || null;
+  if (stState && ST_DRAFT.teamId !== tid) {
+    ST_DRAFT.teamId = tid;
+    ST_DRAFT.priceRub = Number(stState.fairPassAnchorRub || 15000);
+    ST_DRAFT.quotaPct = 25;
+    ST_DRAFT.includeCup = false;
+  }
+  const rubPerEurSt = Number(hub?.rubPerEur || 105);
+
   container.innerHTML = `
     <div class="sa-wrap">
       <div class="sa-hero">
         <div style="flex:1;min-width:250px">
-          <div style="font-size:11px;letter-spacing:.4px;color:#f0c419;font-weight:700">Стадион, билеты (₽) и предматчевое шоу</div>
-          <h2 style="margin:4px 0 6px;color:#fff;font-size:20px;text-wrap:balance">${saEsc(hub.teamName)} · Билеты и атмосфера матчей</h2>
-          <div style="font-size:12.5px;color:#d6e8dc;line-height:1.45;max-width:680px">
-            Назначайте среднюю цену билета в рублях (квота гостей: РПЛ — 7%, ФНЛ и Кубок России — 10%), организуйте предматчевые концерты и световые шоу, выкупайте гостевые билеты. Стадионная явка влияет на выручку клуба; Народный рейтинг формируется во вкладке «Общество и будни».
+          <div style="font-size:11px;letter-spacing:.4px;color:#f0c419;font-weight:700">Стадион, билеты (₽ / €), абонементы и предматчевое шоу</div>
+          <h2 style="margin:4px 0 6px;color:#fff;font-size:20px;text-wrap:balance">${saEsc(hub.teamName)} · Билеты, абонементы и экономика арены</h2>
+          <div style="font-size:12.5px;color:#d6e8dc;line-height:1.45;max-width:690px">
+            Клуб сам задаёт цену билетов на каждый матч (от 1 ₽ / 1 € до 100 000 ₽) и запускает продажу сезонных абонементов. Каждый домашний матч несёт базовый платёж за организацию арены; Народный рейтинг формируется во вкладке «Общество и будни».
           </div>
           <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <a href="#/peoples-rating" class="btn sm" style="background:#f0c419;color:#0d2f21;font-weight:800;text-decoration:none;white-space:nowrap">Открыть Народный рейтинг (вне поля)</a>
@@ -1164,12 +1272,14 @@ async function renderClubStadiumTab(
             <div class="small" style="color:#b8d4c3">Официальный календарь</div>
           </div>
           <div class="sa-kpi">
-            <div class="sa-kpi-l">Проведено матчей</div>
-            <div class="sa-kpi-v">${recentSettled.length}</div>
-            <div class="small" style="color:#b8d4c3">С учётом сборов арены</div>
+            <div class="sa-kpi-l">Абонементы</div>
+            <div class="sa-kpi-v" style="color:${stState?.launched ? "#86efac" : "#fff"}">${stState?.launched ? saNum(stState.campaign?.soldCount) : "Открыты"}</div>
+            <div class="small" style="color:#b8d4c3">${stState?.launched ? "Активно на сезон" : "Кампания сезона"}</div>
           </div>
         </div>
       </div>
+
+      ${stState ? `<div id="sa_season_tickets_host"></div>` : ""}
 
       ${upcoming.length ? `
         <div class="panel" style="padding:12px 14px">
@@ -1196,7 +1306,7 @@ async function renderClubStadiumTab(
 
       ${recentSettled.length ? `
         <div class="panel">
-          <h3 style="margin:0 0 10px">📈 Посещаемость и сборы последних матчей</h3>
+          <h3 style="margin:0 0 10px">📈 Посещаемость, организация и сборы последних матчей</h3>
           <div class="wrap">
             <table>
               <thead>
@@ -1204,21 +1314,26 @@ async function renderClubStadiumTab(
                   <th class="l">Матч</th>
                   <th>Счёт</th>
                   <th>Посещаемость</th>
-                  <th>Гостей</th>
-                  <th>Цена ₽</th>
-                  <th class="l">Предматчевое шоу</th>
+                  <th>Билет</th>
+                  <th>Сборы / Чистыми</th>
+                  <th class="l">Шоу и атмосфера</th>
                 </tr>
               </thead>
               <tbody>
                 ${recentSettled.map((r) => {
                   const att = r.attendance || {};
+                  const netEur = Number(att.homeNetEur ?? 0);
                   return `
                     <tr>
                       <td class="l"><a href="#/match/${saEsc(r.fixtureId)}"><b>${saEsc(r.homeName)} — ${saEsc(r.awayName)}</b></a><div class="small muted">${saEsc(r.compName)}</div></td>
                       <td class="sa-num"><b>${saEsc(r.score)}</b></td>
-                      <td class="sa-num"><b>${saNum(att.total)}</b> <span class="muted small">/ ${saNum(att.capacity)} (${att.pct || 0}%)</span></td>
-                      <td class="sa-num"><b>${saNum(att.awayFans)}</b> <span class="muted small">(${att.awayQuotaPct || 10}%)</span></td>
+                      <td class="sa-num"><b>${saNum(att.total)}</b> <span class="muted small">/ ${saNum(att.capacity)} (${att.pct || 0}%)</span>${Number(att.seasonPassAttendees || 0) > 0 ? `<div class="small muted">в т.ч. аб.: ${saNum(att.seasonPassAttendees)}</div>` : ""}</td>
                       <td class="sa-num">${saRub(att.ticketPriceRub)}</td>
+                      <td class="sa-num">
+                        ${r.isHome && att.homeNetRub != null
+                          ? `<b style="color:${Number(att.homeNetRub) < 0 ? "#b91c1c" : "#15803d"}">${saRub(att.homeNetRub)}</b><div class="small muted">${saEur(netEur)} · баз. ${saRub(att.homeBaseOrgCostRub)}</div>`
+                          : `<span class="muted small">Гостевой выезд</span>`}
+                      </td>
                       <td class="l">${att.showHighlights ? saEsc(att.showHighlights) : `<span class="muted small">Без шоу-программы</span>`}</td>
                     </tr>
                   `;
@@ -1230,6 +1345,155 @@ async function renderClubStadiumTab(
       ` : ""}
     </div>
   `;
+
+  const paintSeasonTicketsCard = () => {
+    const host = container.querySelector("#sa_season_tickets_host") as HTMLElement | null;
+    if (!host || !stState) return;
+
+    if (stState.launched && stState.campaign) {
+      const c = stState.campaign;
+      const fillPct = c.maxQuotaSeats > 0 ? Math.round((c.soldCount / c.maxQuotaSeats) * 100) : 0;
+      const perMatchRub = c.homeLeagueMatchesCount > 0 ? Math.round(c.priceRub / c.homeLeagueMatchesCount) : c.priceRub;
+      host.innerHTML = `
+        <div class="sa-section">
+          <div class="sa-sec-hdr">
+            <span>🎫 Сезонные абонементы (${saEsc(c.season)}) — проданы и действуют</span>
+            <span class="small sa-num" style="color:#15803d;font-weight:700">+${saRub(c.grossRevenueRub)} (${saEur(c.grossRevenueEur)})</span>
+          </div>
+          <div class="sa-pillar-grid">
+            <div class="sa-pillar-box">
+              <div class="small muted">Продано абонементов</div>
+              <div class="sa-num" style="font-size:18px;font-weight:800;color:var(--deep);margin-top:2px">${saNum(c.soldCount)} <span class="small muted">/ ${saNum(c.maxQuotaSeats)} (${fillPct}%)</span></div>
+            </div>
+            <div class="sa-pillar-box">
+              <div class="small muted">Цена абонемента</div>
+              <div class="sa-num" style="font-size:18px;font-weight:800;color:var(--deep);margin-top:2px">${saRub(c.priceRub)} <span class="small muted">(≈ ${saRub(perMatchRub)}/матч)</span></div>
+            </div>
+            <div class="sa-pillar-box">
+              <div class="small muted">Покрытие матчей</div>
+              <div class="sa-num" style="font-size:15px;font-weight:800;color:var(--deep);margin-top:4px">${c.homeLeagueMatchesCount} игр лиги${c.includeCup ? " + Кубок" : ""}</div>
+            </div>
+            <div class="sa-pillar-box">
+              <div class="small muted">Выделенная квота трибун</div>
+              <div class="sa-num" style="font-size:18px;font-weight:800;color:var(--deep);margin-top:2px">${c.quotaPct}% <span class="small muted">домашних мест</span></div>
+            </div>
+          </div>
+          <div class="sa-rule-box" style="margin-top:10px;background:#f0fdf4;border-color:#86efac;color:#14532d">
+            ${saEsc(c.demandSummary)} Владельцы абонементов уже оплатили вход заранее и приходят на домашние матчи даже при высоких ценах на разовые билеты.
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const homeMatchCnt = Math.max(1, Number(stState.remainingHomeLeagueMatches || stState.totalHomeLeagueMatches || 15));
+    const maxQuotaSeats = Math.max(10, Math.round(Number(stState.homeQuotaSeats || 1000) * (ST_DRAFT.quotaPct / 100)));
+    const stEurText = (ST_DRAFT.priceRub / rubPerEurSt).toFixed(ST_DRAFT.priceRub < 500 ? 2 : 1).replace(/\.0$/, "");
+    const perMatchEqRub = Math.round(ST_DRAFT.priceRub / homeMatchCnt);
+    const fairPassAnchor = Number(stState.fairPassAnchorRub || 15000);
+    const stRatio = ST_DRAFT.priceRub / Math.max(200, fairPassAnchor);
+
+    host.innerHTML = `
+      <div class="sa-section">
+        <div class="sa-sec-hdr">
+          <span>🎫 Сезонные абонементы (карта на ${homeMatchCnt} домашних матчей лиги)</span>
+          <span class="small muted sa-num">Ориентир: ${saRub(fairPassAnchor)} (≈ ${saEur(Math.round(fairPassAnchor / rubPerEurSt))})</span>
+        </div>
+        <div class="sa-grid-2" style="align-items:start">
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+              <div style="width:140px">
+                <label class="small muted" style="display:block;margin-bottom:3px">Цена абонемента (₽)</label>
+                <input id="st_price_rub" type="number" min="1" max="500000" step="50" value="${ST_DRAFT.priceRub}" style="width:100%;font-weight:800" class="sa-num">
+              </div>
+              <div style="width:115px">
+                <label class="small muted" style="display:block;margin-bottom:3px">В € (курс ${rubPerEurSt})</label>
+                <input id="st_price_eur" type="number" min="0.01" max="4760" step="1" value="${stEurText}" style="width:100%;font-weight:700" class="sa-num">
+              </div>
+              <div style="flex:1;min-width:170px">
+                <div class="row sp small muted" style="margin-bottom:3px">
+                  <span>Квота мест под абонементы</span>
+                  <b id="st_quota_lbl" class="sa-num">${ST_DRAFT.quotaPct}% (${saNum(maxQuotaSeats)} мест)</b>
+                </div>
+                <input id="st_quota_pct" type="range" min="5" max="${stState.maxAllowedQuotaPct || 55}" step="1" value="${ST_DRAFT.quotaPct}" style="width:100%;accent-color:#0d2f21">
+              </div>
+            </div>
+
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <button type="button" class="sa-preset-btn ${ST_DRAFT.priceRub === rubPerEurSt ? "on" : ""}" data-st-preset="${rubPerEurSt}">1 € (${rubPerEurSt} ₽)</button>
+              <button type="button" class="sa-preset-btn ${ST_DRAFT.priceRub === Math.round(fairPassAnchor * 0.7 / 100) * 100 ? "on" : ""}" data-st-preset="${Math.round(fairPassAnchor * 0.7 / 100) * 100}">Скидка 30%</button>
+              <button type="button" class="sa-preset-btn ${ST_DRAFT.priceRub === fairPassAnchor ? "on" : ""}" data-st-preset="${fairPassAnchor}">Рыночная (${saRub(fairPassAnchor)})</button>
+              <button type="button" class="sa-preset-btn ${ST_DRAFT.priceRub === fairPassAnchor * 3 ? "on" : ""}" data-st-preset="${fairPassAnchor * 3}">Премиум ×3</button>
+              <button type="button" class="sa-preset-btn ${ST_DRAFT.priceRub === 150000 ? "on" : ""}" data-st-preset="150000">150 000 ₽</button>
+            </div>
+
+            <label style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;cursor:pointer">
+              <input type="checkbox" id="st_include_cup" ${ST_DRAFT.includeCup ? "checked" : ""} style="accent-color:#0d2f21">
+              <span>Включить в абонемент домашние матчи Кубка России (повышает спрос болельщиков)</span>
+            </label>
+          </div>
+
+          <div style="background:#f8fbf9;border:1px solid #cce0d2;border-radius:9px;padding:12px 14px;display:flex;flex-direction:column;gap:6px">
+            <div class="sa-stat-row"><span>Домашних игр лиги в запасе</span><b class="sa-num">${homeMatchCnt}</b></div>
+            <div class="sa-stat-row"><span>Удельная цена 1 матча по карте</span><b class="sa-num">${saRub(perMatchEqRub)}</b></div>
+            <div class="sa-stat-row"><span>Базовая организация 1 матча арены</span><b class="sa-num" style="color:#b91c1c">−${saRub(stState.baseOrgPerMatchRub)}</b></div>
+            ${stRatio <= 0.16 ? `<div class="small" style="color:#991b1b;font-weight:700">По символической цене квоту выкупят мгновенно, но выручка не покроет расходы матчей.</div>` : stRatio >= 4.0 ? `<div class="small" style="color:#92400e;font-weight:700">Завышенная цена отпугнёт фанатов — купят считанные единицы.</div>` : `<div class="small muted">Выручка сразу поступит на счёт клуба, а владельцы карт обеспечат базу посещаемости дома.</div>`}
+            <button type="button" class="btn" id="st_launch_btn" style="width:100%;margin-top:4px;padding:9px 12px;font-weight:700">🚀 Запустить продажу абонементов на сезон</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    host.querySelector("#st_price_rub")?.addEventListener("change", (ev: any) => {
+      ST_DRAFT.priceRub = Math.max(1, Math.min(500_000, Math.round(Number(ev.target.value || fairPassAnchor))));
+      paintSeasonTicketsCard();
+    });
+    host.querySelector("#st_price_eur")?.addEventListener("change", (ev: any) => {
+      const eur = Math.max(0.01, Math.min(4760, Number(ev.target.value || 1)));
+      ST_DRAFT.priceRub = Math.max(1, Math.min(500_000, Math.round(eur * rubPerEurSt)));
+      paintSeasonTicketsCard();
+    });
+    const quotaInp = host.querySelector("#st_quota_pct") as HTMLInputElement | null;
+    if (quotaInp) {
+      quotaInp.oninput = () => {
+        const pct = Math.max(5, Math.min(stState.maxAllowedQuotaPct || 55, Math.round(Number(quotaInp.value || 25))));
+        ST_DRAFT.quotaPct = pct;
+        const lbl = host.querySelector("#st_quota_lbl");
+        const seats = Math.max(10, Math.round(Number(stState.homeQuotaSeats || 1000) * (pct / 100)));
+        if (lbl) lbl.textContent = `${pct}% (${saNum(seats)} мест)`;
+      };
+      quotaInp.onchange = () => paintSeasonTicketsCard();
+    }
+    host.querySelector("#st_include_cup")?.addEventListener("change", (ev: any) => {
+      ST_DRAFT.includeCup = !!ev.target.checked;
+      paintSeasonTicketsCard();
+    });
+    host.querySelectorAll("[data-st-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ST_DRAFT.priceRub = Math.max(1, Math.min(500_000, Number((btn as HTMLElement).dataset.stPreset || fairPassAnchor)));
+        paintSeasonTicketsCard();
+      });
+    });
+    host.querySelector("#st_launch_btn")?.addEventListener("click", async () => {
+      const res = await act(
+        () =>
+          api("/club/stadium/season-tickets", {
+            teamId: tid,
+            priceRub: ST_DRAFT.priceRub,
+            quotaPct: ST_DRAFT.quotaPct,
+            includeCup: ST_DRAFT.includeCup,
+          }),
+        "Сезонные абонементы проданы! Средства зачислены на счёт клуба."
+      );
+      if (res?.hub) {
+        clubData.stadiumMatchday = res.hub;
+        clubData.fanRating = res.hub.fanRating;
+        onRefresh();
+      }
+    });
+  };
+
+  paintSeasonTicketsCard();
 
   container.querySelectorAll("[data-select-fx]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1249,14 +1513,17 @@ function renderMatchdaySummaryStrip(matchData: any): string {
   const sp = matchData?.stadiumPlan || null;
   if (!att && !sp) return "";
 
-  if (att && (att.total || att.totalAttendance)) {
-    const total = att.total ?? att.totalAttendance;
+  if (att && (att.total != null || att.totalAttendance != null) && (Number(att.total ?? att.totalAttendance) > 0 || att.homeNetRub != null)) {
+    const total = att.total ?? att.totalAttendance ?? 0;
     const pct = att.pct ?? att.fillPct ?? 0;
+    const stPass = Number(att.seasonPassAttendees || 0);
+    const hasFinance = att.homeNetRub != null;
+    const netPos = Number(att.homeNetRub || 0) >= 0;
     return `
       <div class="sa-match-strip">
         <div class="sa-match-strip-top">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-            <span style="font-weight:800;color:var(--deep)">👥 Посещаемость: <span class="sa-num">${saNum(total)} / ${saNum(att.capacity)}</span> (${pct}%)</span>
+            <span style="font-weight:800;color:var(--deep)">👥 Посещаемость: <span class="sa-num">${saNum(total)} / ${saNum(att.capacity)}</span> (${pct}%)${stPass > 0 ? ` <span class="small muted">(в т.ч. ${saNum(stPass)} по абонементам)</span>` : ""}</span>
             <span>·</span>
             <span>🚌 Гостевых болельщиков: <b class="sa-num">${saNum(att.awayFans)}</b> <span class="muted small">(квота ${att.awayQuotaPct || 10}%)</span></span>
             <span>·</span>
@@ -1264,6 +1531,11 @@ function renderMatchdaySummaryStrip(matchData: any): string {
           </div>
           ${att.recordBroken ? `<span class="small" style="color:#713f12;font-weight:800">🏆 Рекорд арены!</span>` : ""}
         </div>
+        ${hasFinance ? `
+          <div class="small sa-num" style="color:#334155">
+            💰 Разовые сборы: <b>${saRub(att.homeGateRevenueRub)}</b> · Базовая орг. матча: <b style="color:#b91c1c">−${saRub(att.homeBaseOrgCostRub)}</b> · Итог арены: <b style="color:${netPos ? "#15803d" : "#b91c1c"}">${saRub(att.homeNetRub)} (${saEur(att.homeNetEur)})</b>
+          </div>
+        ` : ""}
         ${att.showHighlights ? `<div class="small" style="color:#0d2f21">🎭 <b>Шоу перед матчем:</b> ${saEsc(att.showHighlights)}</div>` : ""}
         ${att.atmosphereLabel ? `<div class="small muted">📢 ${saEsc(att.atmosphereLabel)}</div>` : ""}
       </div>
@@ -1297,6 +1569,7 @@ function renderMatchdaySummaryStrip(matchData: any): string {
           <span>🏟 Вместимость: <b class="sa-num">${saNum(sp.capacity)}</b> мест</span>
           <span>·</span>
           <span>🎟️ Средний билет: <b class="sa-num">${saRub(sp.homeTicketPriceRub)}</b></span>
+          ${Number(sp.seasonPassHolders || 0) > 0 ? `<span>·</span><span>🎫 Абонементы: <b class="sa-num">${saNum(sp.seasonPassHolders)}</b></span>` : ""}
           <span>·</span>
           <span>🚌 Квота гостей: <b>${sp.effectiveAwayQuotaPct}%</b> (до <b class="sa-num">${saNum(sp.awayQuotaSeats)}</b> мест)${sp.awayBuyoutPct > 0 && sp.awayResalePriceRub < sp.homeTicketPriceRub ? ` · <span style="color:#15803d">выкуп клуба по ${saRub(sp.awayResalePriceRub)}</span>` : ""}</span>
         </div>
